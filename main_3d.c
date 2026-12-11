@@ -5,6 +5,7 @@
 #include <citro3d.h>
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 extern const u8 vshader_shbin[];
 extern const u32 vshader_shbin_size;
@@ -192,6 +193,16 @@ static void buildWorld(Mesh *m) {
         quad(ell(1.12f, t0, 0.05f), ell(1.16f, t0, 0.05f), ell(1.16f, t1, 0.05f), ell(1.12f, t1, 0.05f), cb);
         if ((i & 3) < 2) quad(ell(0.995f, t0, 0.05f), ell(1.005f, t0, 0.05f), ell(1.005f, t1, 0.05f), ell(0.995f, t1, 0.05f), WHITE);
     }
+    /* barriers: outer at 1.22, inner at 0.78 (these are the collision limits) */
+    for (int i = 0; i < N; i++) {
+        float t0 = 2 * PI * i / N, t1 = 2 * PI * (i + 1) / N;
+        Col wc = ((i / 3) & 1) ? RED : WHITE;
+        V3 a0 = ell(1.22f, t0, 0), a1 = ell(1.22f, t1, 0), b0 = ell(0.78f, t0, 0), b1 = ell(0.78f, t1, 0);
+        quad(a0, a1, P(a1.x, 0.8f, a1.z), P(a0.x, 0.8f, a0.z), wc);
+        quad(b0, b1, P(b1.x, 0.8f, b1.z), P(b0.x, 0.8f, b0.z), wc);
+        quad(P(a0.x, 0.8f, a0.z), P(a1.x, 0.8f, a1.z), ell(1.235f, t1, 0.8f), ell(1.235f, t0, 0.8f), DK);
+        quad(P(b0.x, 0.8f, b0.z), P(b1.x, 0.8f, b1.z), ell(0.765f, t1, 0.8f), ell(0.765f, t0, 0.8f), DK);
+    }
     /* checkered start line */
     float x0 = RX * 0.88f, x1 = RX * 1.12f, dx = (x1 - x0) / 14;
     for (int c = 0; c < 14; c++)
@@ -229,11 +240,12 @@ static void drawMesh(Mesh *m, C3D_Mtx *model) {
     C3D_DrawArrays(GPU_TRIANGLES, 0, m->n);
 }
 
-static void drawKart(Mesh *body, Mesh *wF, Mesh *wR, float x, float z, float yaw, float steer, float spin) {
+static void drawKart(Mesh *body, Mesh *wF, Mesh *wR, float x, float y, float z, float yaw, float roll, float steer, float spin) {
     C3D_Mtx k, w;
     Mtx_Identity(&k);
-    Mtx_Translate(&k, x, 0, z, true);
+    Mtx_Translate(&k, x, y, z, true);
     Mtx_RotateY(&k, -yaw, true);
+    Mtx_RotateX(&k, roll, true); /* lean into the turn */
     drawMesh(body, &k);
     for (int s = -1; s <= 1; s += 2) {
         w = k; /* rear */
@@ -248,7 +260,121 @@ static void drawKart(Mesh *body, Mesh *wF, Mesh *wR, float x, float z, float yaw
     }
 }
 
+static float adiff(float to, float from) {
+    float d = to - from;
+    while (d > PI) d -= 2 * PI;
+    while (d < -PI) d += 2 * PI;
+    return d;
+}
+
 static float trackDist(float x, float z) { return sqrtf((x / RX) * (x / RX) + (z / RZ) * (z / RZ)); }
+
+/* ---------- particles (sparks, smoke, boost flames) ---------- */
+typedef struct { float p[3], v[3], life, max, s0, s1; Col c; int smoke; } Part;
+#define MAXP 96
+static Part parts[MAXP];
+static const Col SPARK_BLUE = {0.2f, 0.55f, 1.0f}, SPARK_ORANGE = {1.0f, 0.55f, 0.1f}, SPARK_PINK = {1.0f, 0.3f, 0.95f},
+                 SMOKE = {0.75f, 0.75f, 0.78f}, FLAME_Y = {1.0f, 0.85f, 0.25f};
+
+static void emit(V3 p, V3 v, float life, float s0, float s1, Col c, int smoke) {
+    for (int i = 0; i < MAXP; i++)
+        if (parts[i].life <= 0) {
+            Part *q = &parts[i];
+            q->p[0] = p.x; q->p[1] = p.y; q->p[2] = p.z;
+            q->v[0] = v.x; q->v[1] = v.y; q->v[2] = v.z;
+            q->life = q->max = life; q->s0 = s0; q->s1 = s1; q->c = c; q->smoke = smoke;
+            return;
+        }
+}
+static void updateParts(void) {
+    for (int i = 0; i < MAXP; i++) {
+        Part *q = &parts[i];
+        if (q->life <= 0) continue;
+        q->p[0] += q->v[0]; q->p[1] += q->v[1]; q->p[2] += q->v[2];
+        if (q->smoke) { q->v[0] *= 0.95f; q->v[2] *= 0.95f; }
+        else q->v[1] -= 0.012f;
+        if (q->p[1] < 0.05f) { q->p[1] = 0.05f; q->v[1] = 0; }
+        q->life -= 1;
+    }
+}
+static void vtx(V3 p, V3 n, Col k) {
+    if (M->n >= M->cap) return;
+    Vtx *o = &M->v[M->n++];
+    o->p[0] = p.x; o->p[1] = p.y; o->p[2] = p.z;
+    o->n[0] = n.x; o->n[1] = n.y; o->n[2] = n.z;
+    o->c[0] = k.r; o->c[1] = k.g; o->c[2] = k.b;
+}
+/* camera-facing quad; normal chosen by the caller so it is fully lit */
+static void bquad(V3 c, V3 R, V3 U, float s, Col k, V3 n) {
+    V3 a = sub(sub(c, mul(R, s)), mul(U, s)), b = sub(add(c, mul(R, s)), mul(U, s));
+    V3 d = add(add(c, mul(R, s)), mul(U, s)), e = add(sub(c, mul(R, s)), mul(U, s));
+    vtx(a, n, k); vtx(b, n, k); vtx(d, n, k);
+    vtx(a, n, k); vtx(d, n, k); vtx(e, n, k);
+}
+static V3 wheelPos(float x, float y, float z, float yaw, float lx, float ly, float lz) {
+    float c = cosf(yaw), s = sinf(yaw);
+    return P(x + c * lx - s * lz, y + ly, z + s * lx + c * lz);
+}
+
+/* ---------- sound (original synthesized effects; silent if DSP firmware is missing) ---------- */
+#define SR 22050
+static s16 *sfxBuf[5];
+static int sfxLen[5], audioOK;
+static ndspWaveBuf sfxWb[5];
+
+static void audioInit(void) {
+    audioOK = 0;
+    if (R_FAILED(ndspInit())) return;
+    ndspSetOutputMode(NDSP_OUTPUT_STEREO);
+    sfxLen[0] = SR; sfxLen[1] = sfxLen[2] = sfxLen[3] = SR / 5; sfxLen[4] = SR * 7 / 10;
+    for (int ch = 0; ch < 5; ch++) {
+        sfxBuf[ch] = linearAlloc(sfxLen[ch] * sizeof(s16));
+        if (!sfxBuf[ch]) return;
+        ndspChnReset(ch);
+        ndspChnSetInterp(ch, NDSP_INTERP_LINEAR);
+        ndspChnSetRate(ch, SR);
+        ndspChnSetFormat(ch, NDSP_FORMAT_MONO_PCM16);
+        float mix[12] = {0};
+        mix[0] = mix[1] = 0.6f;
+        ndspChnSetMix(ch, mix);
+    }
+    float lp = 0;
+    for (int i = 0; i < SR; i++) { /* tire squeal-ish loop: filtered noise + low hum */
+        float t = (float)i / SR;
+        lp += 0.2f * ((rnd() * 2 - 1) - lp);
+        sfxBuf[0][i] = (s16)((lp * 0.8f + 0.18f * sinf(2 * PI * 110 * t) + 0.06f * sinf(2 * PI * 330 * t)) * 7000);
+    }
+    float fr[3] = {880, 1175, 1568}; /* level-up pings: blue, orange, pink */
+    for (int l = 0; l < 3; l++)
+        for (int i = 0; i < sfxLen[l + 1]; i++) {
+            float t = (float)i / SR, e = expf(-t * 16);
+            sfxBuf[l + 1][i] = (s16)((sinf(2 * PI * fr[l] * t) + 0.4f * sinf(4 * PI * fr[l] * t)) * e * 9000);
+        }
+    lp = 0;
+    for (int i = 0; i < sfxLen[4]; i++) { /* boost whoosh */
+        float t = (float)i / SR, u = t / 0.7f, e = sinf(PI * u);
+        lp += (0.05f + 0.45f * u) * ((rnd() * 2 - 1) - lp);
+        sfxBuf[4][i] = (s16)((lp * 1.6f + 0.2f * sinf(2 * PI * (180 + 700 * u) * t)) * e * 9000);
+    }
+    for (int ch = 0; ch < 5; ch++) DSP_FlushDataCache(sfxBuf[ch], sfxLen[ch] * sizeof(s16));
+    memset(&sfxWb[0], 0, sizeof(ndspWaveBuf));
+    sfxWb[0].data_vaddr = sfxBuf[0]; sfxWb[0].nsamples = sfxLen[0]; sfxWb[0].looping = true;
+    ndspChnWaveBufAdd(0, &sfxWb[0]);
+    ndspChnSetPaused(0, true);
+    audioOK = 1;
+}
+static void playSfx(int ch) { /* 1..3 level pings, 4 boost */
+    if (!audioOK) return;
+    ndspChnWaveBufClear(ch);
+    memset(&sfxWb[ch], 0, sizeof(ndspWaveBuf));
+    sfxWb[ch].data_vaddr = sfxBuf[ch]; sfxWb[ch].nsamples = sfxLen[ch];
+    ndspChnWaveBufAdd(ch, &sfxWb[ch]);
+}
+
+/* drift charge levels: blue / orange / pink */
+static const float LV_T[4] = {0, 45, 110, 200};   /* frames of charge needed */
+static const int LV_F[4] = {0, 36, 66, 100};       /* boost length in frames */
+static const float LV_S[4] = {0, 1.0f, 1.12f, 1.25f}; /* boost speed */
 
 int main(void) {
     gfxInitDefault();
@@ -278,12 +404,15 @@ int main(void) {
     C3D_TexEnvFunc(env, C3D_Both, GPU_REPLACE);
     C3D_CullFace(GPU_CULL_NONE);
 
-    Mesh world, kartP, kartR, wheelF, wheelR;
+    Mesh world, kartP, kartR, wheelF, wheelR, dyn[2];
     mesh_init(&world, 20000);
     mesh_init(&kartP, 9000);
     mesh_init(&kartR, 9000);
     mesh_init(&wheelF, 800);
     mesh_init(&wheelR, 800);
+    mesh_init(&dyn[0], MAXP * 6);
+    mesh_init(&dyn[1], MAXP * 6);
+    audioInit();
     buildWorld(&world);
     buildKart(&kartP, GREEN_ACC, SHIRT_R);
     buildKart(&kartR, BLUE_ACC, SHIRT_B);
@@ -292,12 +421,17 @@ int main(void) {
 
     Mtx_PerspTilt(&proj, C3D_AngleFromDegrees(60.0f), C3D_AspectRatioTop, 0.3f, 1600.0f, false);
 
-    float x, z, h, speed, progress, lastA, rivalA, spin, rspin;
-    int charge, boost, frames, result;
+    float x, z, h, vh, camH, visYaw, roll, speed, progress, lastA, rivalA, spin, rspin;
+    float ky, vy, fov, lastRoadA, shake, charge, boostSpeed, pull, boostK, ax, ay, az;
+    int boostFrames, frames, result, driftDir, offFrames, level, prevDrift, cur = 0;
+    V3 camUp;
 
 restart:
-    x = RX * 0.96f; z = 0; h = PI / 2; speed = 0; progress = 0; lastA = 0;
-    rivalA = 0; spin = rspin = 0; charge = boost = frames = result = 0;
+    x = RX * 0.96f; z = 0; h = vh = camH = visYaw = PI / 2; speed = 0; progress = 0; lastA = lastRoadA = 0;
+    rivalA = 0; spin = rspin = 0; ky = vy = shake = roll = charge = boostSpeed = pull = boostK = 0; fov = 58.0f;
+    boostFrames = frames = result = driftDir = offFrames = level = prevDrift = 0;
+    ax = x; ay = 0; az = z; camUp = P(0, 1, 0);
+    for (int i = 0; i < MAXP; i++) parts[i].life = 0;
     consoleClear();
 
     while (aptMainLoop()) {
@@ -313,31 +447,111 @@ restart:
         if (steer < -1) steer = -1;
         if (fabsf(steer) < 0.15f) steer = 0;
 
-        int drifting = (held & KEY_R) && steer != 0 && speed > 0.3f;
-        if (drifting) charge++;
-        else {
-            if (charge > 45 && !(held & KEY_R)) boost = 60;
-            if (!(held & KEY_R)) charge = 0;
+        /* hop (L) + gravity */
+        if ((down & KEY_L) && ky <= 0.001f) vy = 0.17f;
+        vy -= 0.011f;
+        ky += vy;
+        if (ky <= 0) { ky = 0; vy = 0; }
+        int grounded = ky <= 0.001f;
+
+        /* ---- drift: start with R + steering, charge, release for a boost ---- */
+        int newLevel = level, released = 0;
+        if (!driftDir) {
+            if ((held & KEY_R) && steer != 0 && speed > 0.3f && grounded) {
+                driftDir = steer > 0 ? 1 : -1;
+                charge = 0; level = newLevel = 0;
+                vy = 0.09f; /* small hop into the drift */
+            }
+        } else if (!(held & KEY_R) || speed < 0.25f) {
+            if (level > 0) { boostFrames = LV_F[level]; boostSpeed = LV_S[level]; playSfx(4); }
+            driftDir = 0; charge = 0; level = newLevel = 0;
+            h = vh; /* straighten out along the travel direction; the model eases there */
+            released = 1;
+        }
+        if (driftDir) {
+            charge += (steer * driftDir > 0.3f) ? 1.4f : 1.0f; /* steering into the turn charges faster */
+            newLevel = charge >= LV_T[3] ? 3 : charge >= LV_T[2] ? 2 : charge >= LV_T[1] ? 1 : 0;
         }
 
+        /* ---- speed ---- */
         if (held & KEY_A) speed += 0.012f;
         if (held & KEY_B) speed -= 0.02f;
         speed *= 0.985f;
-        if (boost > 0) { boost--; speed = 1.2f; }
-        float d = trackDist(x, z);
-        if ((d < 0.84f || d > 1.16f) && speed > 0.3f) speed *= 0.95f;
+        if (boostFrames > 0) { boostFrames--; speed += (boostSpeed - speed) * 0.3f; }
         if (speed < -0.15f) speed = -0.15f;
 
-        h += steer * (drifting ? 0.045f : 0.03f) * fminf(speed / 0.25f, 1.0f);
-        x += cosf(h) * speed;
-        z += sinf(h) * speed;
+        /* ---- steering ---- */
+        float f = fmaxf(-1.0f, fminf(speed / 0.25f, 1.0f));
+        if (driftDir) {
+            /* the travel direction follows a controlled arc; steering tightens or widens it */
+            vh += driftDir * 0.03f * (1.0f + 0.5f * steer * driftDir) * f;
+            /* the kart points into the turn, steering adjusts the angle */
+            h += adiff(vh + driftDir * (0.52f + 0.18f * steer * driftDir), h) * 0.25f;
+        } else {
+            h += steer * 0.03f * f;
+            if (speed <= 0.02f) vh = h;
+            else vh += adiff(h, vh) * (grounded ? 0.35f : 0.05f);
+        }
+        visYaw += adiff(h, visYaw) * 0.3f;
+        float rollT = driftDir ? driftDir * 0.13f : steer * 0.05f * fminf(fabsf(speed) / 0.8f, 1.0f);
+        roll += (rollT - roll) * 0.15f;
+
+        x += cosf(vh) * speed;
+        z += sinf(vh) * speed;
         spin += speed / 0.3f;
 
-        float a = atan2f(z / RZ, x / RX), da = a - lastA;
-        if (da > PI) da -= 2 * PI;
-        if (da < -PI) da += 2 * PI;
-        lastA = a;
+        /* barrier collision: push back inside and bounce */
+        float d = trackDist(x, z);
+        if ((d > 1.22f || d < 0.78f) && d > 0.0001f) {
+            float lim = d > 1.0f ? 1.22f : 0.78f;
+            x *= lim / d;
+            z *= lim / d;
+            float nx = x / (RX * RX), nz = z / (RZ * RZ);
+            float nl = sqrtf(nx * nx + nz * nz);
+            nx /= nl; nz /= nl;
+            if (lim < 1.0f) { nx = -nx; nz = -nz; }
+            if (speed > 0) {
+                float vx = cosf(vh) * speed, vz = sinf(vh) * speed;
+                float into = vx * nx + vz * nz;
+                if (into > 0) {
+                    vx -= 1.5f * into * nx;
+                    vz -= 1.5f * into * nz;
+                    speed = sqrtf(vx * vx + vz * vz) * 0.8f;
+                    vh = atan2f(vz, vx);
+                    if (into > 0.2f) shake = 0.3f;
+                }
+            } else speed *= 0.5f;
+            d = trackDist(x, z);
+        }
+        if ((d < 0.84f || d > 1.16f) && speed > 0.3f) speed *= 0.95f;
+
+        /* rival position (bumping + drawing) */
+        float rx = RX * 1.04f * cosf(rivalA), rz = RZ * 1.04f * sinf(rivalA);
+        float bx = x - rx, bz = z - rz, bd = sqrtf(bx * bx + bz * bz);
+        if (bd < 1.8f && bd > 0.001f) {
+            x += bx / bd * (1.8f - bd) * 0.6f;
+            z += bz / bd * (1.8f - bd) * 0.6f;
+            speed *= 0.93f;
+            shake = 0.15f;
+        }
+
+        /* track progress, safe spot, respawn */
         d = trackDist(x, z);
+        float a = atan2f(z / RZ, x / RX);
+        if (d > 0.88f && d < 1.12f) lastRoadA = a;
+        offFrames = (d < 0.84f || d > 1.16f) ? offFrames + 1 : 0;
+        if ((down & KEY_Y) || offFrames > 300) {
+            x = RX * cosf(lastRoadA);
+            z = RZ * sinf(lastRoadA);
+            h = vh = camH = visYaw = atan2f(RZ * cosf(lastRoadA), -RX * sinf(lastRoadA));
+            speed = 0; boostFrames = driftDir = offFrames = 0; charge = 0; level = newLevel = 0;
+            ky = vy = roll = 0;
+            ax = x; az = z; ay = 0;
+            a = lastA = lastRoadA;
+            d = 1.0f;
+        }
+        float da = adiff(a, lastA);
+        lastA = a;
         if (d > 0.7f && d < 1.3f) progress += da;
 
         if (!result) {
@@ -348,9 +562,82 @@ restart:
             else if (rivalA >= LAPS * 2 * PI) result = 2;
         }
 
-        /* camera */
-        Mtx_LookAt(&view, FVec3_New(x - cosf(h) * 7.0f, 3.2f, z - sinf(h) * 7.0f),
-                   FVec3_New(x + cosf(h) * 6.0f, 1.0f, z + sinf(h) * 6.0f), FVec3_New(0, 1, 0), false);
+        /* ---- effects: sparks, smoke, boost flames, sounds ---- */
+        float cy = cosf(visYaw), sy = sinf(visYaw);
+        if (newLevel > level) {
+            playSfx(newLevel);
+            Col bc = newLevel == 1 ? SPARK_BLUE : newLevel == 2 ? SPARK_ORANGE : SPARK_PINK;
+            for (int sd = -1; sd <= 1; sd += 2)
+                for (int k = 0; k < 6; k++)
+                    emit(wheelPos(x, ky + 0.15f, z, visYaw, -0.55f, 0, 0.62f * sd),
+                         P(-sy * sd * (0.05f + 0.12f * rnd()) - cy * 0.05f * rnd(), 0.10f + 0.12f * rnd(),
+                           cy * sd * (0.05f + 0.12f * rnd()) - sy * 0.05f * rnd()), 22, 0.14f, 0, bc, 0);
+        }
+        level = newLevel;
+        if (driftDir && grounded) {
+            Col sc = level == 1 ? SPARK_BLUE : level == 2 ? SPARK_ORANGE : SPARK_PINK;
+            for (int sd = -1; sd <= 1; sd += 2) {
+                V3 wp = wheelPos(x, 0.12f, z, visYaw, -0.55f, 0, 0.62f * sd);
+                if (level > 0)
+                    for (int k = 0; k < 2; k++)
+                        emit(wp, P(-sy * sd * (0.03f + 0.07f * rnd()) - cy * 0.05f * rnd(), 0.06f + 0.08f * rnd(),
+                                   cy * sd * (0.03f + 0.07f * rnd()) - sy * 0.05f * rnd()), 12 + 8 * rnd(), 0.09f, 0, sc, 0);
+                if (!(frames & 1)) emit(wp, P(-sy * sd * 0.02f, 0.02f + 0.02f * rnd(), cy * sd * 0.02f), 30, 0.12f, 0.40f, SMOKE, 1);
+            }
+        }
+        if (boostFrames > 0)
+            emit(wheelPos(x, ky + 0.35f, z, visYaw, -1.05f, 0, 0), P(-cy * 0.12f, 0.01f, -sy * 0.12f), 9, 0.17f, 0,
+                 (frames & 1) ? FLAME_Y : SPARK_ORANGE, 0);
+        updateParts();
+        int driftSnd = driftDir && grounded;
+        if (audioOK && driftSnd != prevDrift) ndspChnSetPaused(0, !driftSnd);
+        prevDrift = driftSnd;
+        (void)released;
+
+        /* ---- chase camera (Mario Kart style framing) ----
+           behind and above the kart, looking ahead so the kart sits low-middle on screen */
+        float camTarget = driftDir ? vh + driftDir * 0.20f : h + 0.5f * adiff(vh, h);
+        camH += adiff(camTarget, camH) * 0.2f;
+        ax += (x - ax) * 0.28f;
+        az += (z - az) * 0.28f;
+        ay += (ky * 0.5f - ay) * 0.12f; /* jumps: follow half way, settle smoothly on landing */
+        float pullT = ((held & KEY_A) && speed < 0.7f ? 0.25f : 0.0f) - ((held & KEY_B) && speed > 0.1f ? 0.35f : 0.0f);
+        pull += (pullT - pull) * 0.08f;
+        boostK += ((boostFrames > 0 ? (boostSpeed - 0.8f) / 0.45f : 0.0f) - boostK) * 0.12f;
+        camUp = norm(add(mul(camUp, 0.9f), mul(P(0, 1, 0), 0.1f))); /* will follow the surface normal for wall riding */
+        float bdist = 3.8f + fabsf(speed) * 0.5f + pull;
+        if (bdist < 3.6f) bdist = 3.6f;
+        V3 A = P(ax, ay, az), F0 = P(cosf(camH), 0, sinf(camH));
+        V3 eye = add(sub(A, mul(F0, bdist)), mul(camUp, 2.0f));
+        V3 at = add(add(A, mul(F0, 5.0f)), mul(camUp, 0.8f));
+        /* keep the camera out of the barriers, scenery and ground */
+        float de = trackDist(eye.x, eye.z);
+        if (de > 1.2f) { eye.x *= 1.2f / de; eye.z *= 1.2f / de; }
+        else if (de < 0.8f && de > 0.0001f) { eye.x *= 0.8f / de; eye.z *= 0.8f / de; }
+        float dk = sqrtf((eye.x - x) * (eye.x - x) + (eye.z - z) * (eye.z - z));
+        if (dk < 2.8f) eye.y += (2.8f - dk) * 0.6f;
+        if (eye.y < 0.8f) eye.y = 0.8f;
+        shake *= 0.85f;
+        eye.y += sinf(frames * 3.0f) * shake * 0.4f;
+        Mtx_LookAt(&view, FVec3_New(eye.x, eye.y, eye.z), FVec3_New(at.x, at.y, at.z), FVec3_New(camUp.x, camUp.y, camUp.z), false);
+        fov += ((58.0f + 7.0f * boostK + (driftDir ? 2.0f : 0.0f)) - fov) * 0.1f;
+        Mtx_PerspTilt(&proj, C3D_AngleFromDegrees(fov), C3D_AspectRatioTop, 0.3f, 1600.0f, false);
+
+        /* billboard basis for particles */
+        V3 Fc = norm(sub(at, eye)), Rc = norm(cross(Fc, camUp)), Uc = cross(Rc, Fc);
+        V3 pn = add(add(mul(Rc, 0.36f), mul(Uc, 0.72f)), mul(Fc, -0.60f));
+        M = &dyn[cur];
+        M->n = 0;
+        for (int i = 0; i < MAXP; i++) {
+            Part *q = &parts[i];
+            if (q->life <= 0) continue;
+            float t = q->life / q->max;
+            float sz = q->smoke ? q->s0 + (q->s1 - q->s0) * (1 - t) : q->s0 * t;
+            Col pc = q->c;
+            if (q->smoke) { float k = 0.5f + 0.5f * t; pc.r *= k; pc.g *= k; pc.b *= k; }
+            bquad(P(q->p[0], q->p[1], q->p[2]), Rc, Uc, sz, pc, pn);
+        }
+        if (M->n > 0) mesh_done(M);
 
         C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
         C3D_RenderTargetClear(top, C3D_CLEAR_ALL, 0x6EB4FFFF, 0);
@@ -361,10 +648,11 @@ restart:
         Mtx_Identity(&id);
         drawMesh(&world, &id);
 
-        float rx = RX * 1.04f * cosf(rivalA), rz = RZ * 1.04f * sinf(rivalA);
         float rh = atan2f(RZ * cosf(rivalA), -RX * sinf(rivalA));
-        drawKart(&kartR, &wheelF, &wheelR, rx, rz, rh, 0, rspin);
-        drawKart(&kartP, &wheelF, &wheelR, x, z, h + (drifting ? steer * 0.35f : 0), steer, spin);
+        drawKart(&kartR, &wheelF, &wheelR, rx, 0, rz, rh, 0, 0, rspin);
+        drawKart(&kartP, &wheelF, &wheelR, x, ky, z, visYaw, roll, steer, spin);
+        if (M->n > 0) drawMesh(M, &id);
+        cur ^= 1;
         C3D_FrameEnd(0);
 
         int lap = (int)(progress / (2 * PI)) + 1;
@@ -374,12 +662,13 @@ restart:
         printf("\x1b[2;2HLap %d/%d   ", lap, LAPS);
         printf("\x1b[4;2HTime %.1f s   ", frames / 60.0f);
         printf("\x1b[6;2HSpeed %3d km/h   ", (int)(fabsf(speed) * 216));
-        printf("\x1b[8;2H%s", charge > 45 ? "BOOST READY - release R" : "                       ");
+        printf("\x1b[8;2H%s", !driftDir ? "                        " : level == 3 ? "DRIFT  PINK  (max)     " : level == 2 ? "DRIFT  ORANGE          " : level == 1 ? "DRIFT  BLUE            " : "DRIFT  charging...     ");
         printf("\x1b[10;2H%s", result == 1 ? "YOU WIN!" : result == 2 ? "YOU LOSE!" : "");
-        printf("\x1b[24;2HA gas  B brake  R drift");
-        printf("\x1b[26;2HSELECT restart  START quit");
+        printf("\x1b[24;2HA gas B brake L hop R drift");
+        printf("\x1b[26;2HY respawn SEL restart START quit");
     }
 
+    if (audioOK) ndspExit();
     C3D_Fini();
     gfxExit();
     return 0;

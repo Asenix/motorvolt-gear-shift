@@ -6,6 +6,8 @@ A 3D kart racer for the Nintendo 3DS, built with devkitPro (libctru + citro3d).
 - Circle Pad: steer
 - A: gas, B: brake
 - R: drift (hold while turning, release for a boost)
+- L: hop
+- Y: respawn on the track
 - SELECT: restart, START: quit
 
 ## Build locally
