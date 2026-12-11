@@ -37,10 +37,10 @@
 
 	; two-sided diffuse: |n . l|
 	dp3 r4.x, lightdir, r3
-	mul r5.x, r4.x, consts.z
+	mul r5.x, consts.z, r4.x
 	max r4.x, r4.x, r5.x
-	mul r4.x, r4.x, amb.y
-	add r4.x, r4.x, amb.x
+	mul r4.x, amb.y, r4.x
+	add r4.x, amb.x, r4.x
 
 	mul outclr.xyz, r4.xxx, inclr.xyz
 	mov outclr.w, consts.y
