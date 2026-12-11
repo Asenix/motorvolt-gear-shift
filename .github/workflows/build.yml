@@ -8,14 +8,24 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # The official devkitPro image already contains devkitARM, libctru, citro3d,
+    # picasso and the other 3DS tools. Do NOT run dkp-pacman here: devkitPro blocks
+    # package downloads from CI (HTTP 403) and asks projects to use these images.
     container: devkitpro/devkitarm:latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install 3DS libraries and tools
+      - name: Check the toolchain is present
         run: |
-          dkp-pacman -Syu --noconfirm
-          dkp-pacman -S --noconfirm 3ds-dev
+          echo "DEVKITPRO=$DEVKITPRO"
+          echo "DEVKITARM=$DEVKITARM"
+          for t in arm-none-eabi-gcc picasso bin2s 3dsxtool; do
+            command -v "$t" || { echo "::error::missing tool: $t"; exit 1; }
+          done
+          for f in libctru/include/3ds.h libctru/include/citro3d.h libctru/lib/libcitro3d.a libctru/lib/libctru.a; do
+            test -f "$DEVKITPRO/$f" || { echo "::error::missing $DEVKITPRO/$f"; exit 1; }
+          done
+          echo "Toolchain OK"
 
       - name: Build
         run: make
