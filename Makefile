@@ -17,7 +17,7 @@ vshader.shbin: vshader.v.pica
 vshader.shbin.o: vshader.shbin
 	bin2s $< | $(AS) $(ASFLAGS) -o $@
 
-kart3d.elf: main_3d.c kartmodel.h vshader.shbin.o
+kart3d.elf: main_3d.c kartmodel.h tracks.h vshader.shbin.o
 	$(CC) $(CFLAGS) $(LDFLAGS) main_3d.c vshader.shbin.o -L$(CTRULIB)/lib -lcitro3d -lctru -lm -o $@
 
 kart3d.3dsx: kart3d.elf

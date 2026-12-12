@@ -96,6 +96,33 @@ static const Col GM = {0.42f, 0.44f, 0.48f}, GM2 = {0.62f, 0.64f, 0.68f}, DK = {
                  PANTS = {0.15f, 0.2f, 0.45f};
 
 #include "kartmodel.h"
+#include "tracks.h"
+
+/* ---------- track selection ---------- */
+static int selectedTrack = 0; /* 0 = Grand Oval, 1 = Timber Heights */
+
+static int selectTrack(void) {
+    int choice = selectedTrack;
+    while (aptMainLoop()) {
+        consoleClear();
+        printf("\x1b[2;5HMOTORVOLT: GEAR SHIFT");
+        printf("\x1b[5;8HTRACK SELECT");
+        printf("\x1b[9;4H%s Grand Oval", choice == 0 ? ">" : " ");
+        printf("\x1b[12;4H%s Timber Heights", choice == 1 ? ">" : " ");
+        printf("\x1b[17;3HGrand Oval: classic circuit");
+        printf("\x1b[19;3HTimber Heights: elevated figure-eight");
+        printf("\x1b[23;4HLEFT/RIGHT select   A race");
+        printf("\x1b[25;4HSTART quit");
+        hidScanInput();
+        u32 down = hidKeysDown();
+        if (down & KEY_LEFT) choice = (choice + 1) % 2;
+        if (down & KEY_RIGHT) choice = (choice + 1) % 2;
+        if (down & KEY_A) { selectedTrack = choice; return 1; }
+        if (down & KEY_START) return 0;
+        gspWaitForVBlank();
+    }
+    return 0;
+}
 
 /* ---------- track + scenery ---------- */
 static unsigned seed = 12345;
@@ -186,6 +213,16 @@ static float adiff(float to, float from) {
     while (d > PI) d -= 2 * PI;
     while (d < -PI) d += 2 * PI;
     return d;
+}
+
+static float wrapTrackS(float s) {
+    s = fmodf(s, tkLen);
+    if (s < 0) s += tkLen;
+    return s;
+}
+
+static float tkSampleDistance(const TInfo *ti) {
+    return wrapTrackS(ti->i * tkSeg + ti->a);
 }
 
 static float trackDist(float x, float z) { return sqrtf((x / RX) * (x / RX) + (z / RZ) * (z / RZ)); }
@@ -299,8 +336,9 @@ static const float LV_S[4] = {0, 1.0f, 1.12f, 1.25f}; /* boost speed */
 
 int main(void) {
     gfxInitDefault();
-    C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
     consoleInit(GFX_BOTTOM, NULL);
+    if (!selectTrack()) { gfxExit(); return 0; }
+    C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
 
     C3D_RenderTarget *top = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
     C3D_RenderTargetSetOutput(top, GFX_TOP, GFX_LEFT, DISPLAY_TRANSFER_FLAGS);
@@ -326,7 +364,12 @@ int main(void) {
     C3D_CullFace(GPU_CULL_NONE);
 
     Mesh world, kartP, kartR, wheelF, wheelR, wheelFL, wheelRL, dyn[2];
-    mesh_init(&world, 20000);
+    if (selectedTrack == 0) {
+        mesh_init(&world, 20000);
+        buildWorld(&world);
+    } else {
+        tkInit();
+    }
     mesh_init(&kartP, 30000);
     mesh_init(&kartR, 20000);
     mesh_init(&wheelF, 6000);
@@ -336,7 +379,6 @@ int main(void) {
     mesh_init(&dyn[0], MAXP * 6);
     mesh_init(&dyn[1], MAXP * 6);
     audioInit();
-    buildWorld(&world);
     gHi = 1;
     buildKart(&kartP, GREEN_ACC, KHAIR_P);
     buildWheel(&wheelF, FW_R, FW_HW, 0);
@@ -350,16 +392,122 @@ int main(void) {
 
     float x, z, h, vh, camH, visYaw, roll, speed, progress, lastA, rivalA, spin, rspin;
     float ky, vy, fov, lastRoadA, shake, charge, boostSpeed, pull, boostK, ax, ay, az;
+    float roadY = 0, rivalX = 0, rivalY = 0, rivalZ = 0, rivalH = 0;
+    float lastTrackS = 0, safeTrackS = 0, rivalTrackS = 0, rivalProgress = 0;
+    int tkHint = TK_START;
     int boostFrames, frames, result, driftDir, offFrames, level, prevDrift, cur = 0;
     V3 camUp;
 
 restart:
-    x = RX * 0.96f; z = 0; h = vh = camH = visYaw = PI / 2; speed = 0; progress = 0; lastA = lastRoadA = 0;
-    rivalA = 0; spin = rspin = 0; ky = vy = shake = roll = charge = boostSpeed = pull = boostK = 0; fov = 58.0f;
+    if (selectedTrack == 0) {
+        x = RX * 0.96f; z = 0; h = vh = camH = visYaw = PI / 2;
+        roadY = 0; rivalA = 0;
+    } else {
+        float startS = TK_START * tkSeg;
+        tkAt(startS, -2.4f, &x, &roadY, &z, &h);
+        vh = camH = visYaw = h;
+        rivalTrackS = wrapTrackS(startS + 17.0f);
+        rivalProgress = 17.0f;
+        tkAt(rivalTrackS, 2.4f, &rivalX, &rivalY, &rivalZ, &rivalH);
+        TInfo startInfo;
+        tkLocate(x, roadY, z, TK_START, &startInfo);
+        tkHint = startInfo.i;
+        lastTrackS = safeTrackS = startS;
+        rivalA = 0;
+    }
+    speed = 0; progress = 0; lastA = lastRoadA = 0;
+    spin = rspin = 0; ky = vy = shake = roll = charge = boostSpeed = pull = boostK = 0; fov = 58.0f;
     boostFrames = frames = result = driftDir = offFrames = level = prevDrift = 0;
-    ax = x; ay = 0; az = z; camUp = P(0, 1, 0);
+    ax = x; ay = roadY; az = z; camUp = P(0, 1, 0);
     for (int i = 0; i < MAXP; i++) parts[i].life = 0;
     consoleClear();
+
+    /* ---- looping course introduction ----
+       A cycles through wide, elevated views until the player is ready. */
+    int introFrame = 0, quitRequested = 0;
+    while (aptMainLoop()) {
+        hidScanInput();
+        u32 introDown = hidKeysDown();
+        if (introDown & KEY_START) { if (audioOK) ndspExit(); C3D_Fini(); gfxExit(); return 0; }
+        if (introDown & KEY_A) break;
+        float orbit = introFrame * 0.012f;
+        float radius = selectedTrack == 0 ? 145.0f : 105.0f;
+        float eyeY = selectedTrack == 0 ? 58.0f + 7.0f * sinf(orbit * 0.7f) : 47.0f + 12.0f * sinf(orbit * 0.55f);
+        float eyeX = cosf(orbit) * radius;
+        float eyeZ = sinf(orbit) * radius;
+        Mtx_LookAt(&view, FVec3_New(eyeX, eyeY, eyeZ), FVec3_New(0, 2, 0), FVec3_New(0, 1, 0), false);
+        Mtx_PerspTilt(&proj, C3D_AngleFromDegrees(62.0f), C3D_AspectRatioTop, 0.3f, 1600.0f, false);
+        C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+        C3D_RenderTargetClear(top, C3D_CLEAR_ALL, 0x6EB4FFFF, 0);
+        C3D_FrameDrawOn(top);
+        C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uLoc_proj, &proj);
+        C3D_Mtx introId; Mtx_Identity(&introId);
+        if (selectedTrack == 0) drawMesh(&world, &introId);
+        else {
+            drawMesh(&tkScene, &introId);
+            for (int c = 0; c < NCH; c++) drawMesh(&tkChunk[c], &introId);
+        }
+        drawKart(&kartR, &wheelFL, &wheelRL, rivalX, rivalY, rivalZ, rivalH, 0, 0, rspin);
+        drawKart(&kartP, &wheelF, &wheelR, x, roadY, z, h, 0, 0, 0);
+        C3D_FrameEnd(0);
+        consoleClear();
+        printf("\x1b[2;5HMOTORVOLT: GEAR SHIFT");
+        printf("\x1b[5;6H%s", selectedTrack == 0 ? "GRAND OVAL" : "TIMBER HEIGHTS");
+        printf("\x1b[9;4HCOURSE INTRO");
+        printf("\x1b[13;3HPress A when you're ready");
+        printf("\x1b[17;3HSTART to quit");
+        introFrame++;
+        gspWaitForVBlank();
+    }
+
+    /* Front-facing kart reveal, then a smooth camera swing behind the kart. */
+    float startCamYaw = h + PI;
+    for (int reveal = 0; reveal < 90 && aptMainLoop(); reveal++) {
+        hidScanInput();
+        if (hidKeysDown() & KEY_START) { quitRequested = 1; break; }
+        float t = reveal / 89.0f;
+        float eased = t * t * (3.0f - 2.0f * t);
+        float yaw = startCamYaw + adiff(h, startCamYaw) * eased;
+        V3 target = P(x, roadY + 0.8f, z);
+        V3 eye = add(target, P(-cosf(yaw) * (5.2f - 1.4f * eased), 2.0f, -sinf(yaw) * (5.2f - 1.4f * eased)));
+        V3 look = add(target, P(cosf(h) * 1.2f, 0.45f, sinf(h) * 1.2f));
+        Mtx_LookAt(&view, FVec3_New(eye.x, eye.y, eye.z), FVec3_New(look.x, look.y, look.z), FVec3_New(0, 1, 0), false);
+        C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+        C3D_RenderTargetClear(top, C3D_CLEAR_ALL, 0x6EB4FFFF, 0);
+        C3D_FrameDrawOn(top);
+        C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uLoc_proj, &proj);
+        C3D_Mtx revealId; Mtx_Identity(&revealId);
+        if (selectedTrack == 0) drawMesh(&world, &revealId);
+        else { drawMesh(&tkScene, &revealId); for (int c = 0; c < NCH; c++) drawMesh(&tkChunk[c], &revealId); }
+        drawKart(&kartR, &wheelFL, &wheelRL, rivalX, rivalY, rivalZ, rivalH, 0, 0, 0);
+        drawKart(&kartP, &wheelF, &wheelR, x, roadY, z, h, 0, 0, 0);
+        C3D_FrameEnd(0);
+        consoleClear();
+        printf("\x1b[12;17HGET READY");
+        gspWaitForVBlank();
+    }
+
+    if (quitRequested) { if (audioOK) ndspExit(); C3D_Fini(); gfxExit(); return 0; }
+
+    /* Countdown. A newly pressed during the '2' window gives a launch boost. */
+    int launchBoost = 0;
+    const char *countText[4] = {"3", "2", "1", "GO!"};
+    for (int stage = 0; stage < 4 && aptMainLoop(); stage++) {
+        for (int tick = 0; tick < (stage == 3 ? 36 : 60) && aptMainLoop(); tick++) {
+            hidScanInput();
+            u32 countDown = hidKeysDown();
+            if (countDown & KEY_START) { quitRequested = 1; break; }
+            if (stage == 1 && (countDown & KEY_A)) launchBoost = 1;
+            consoleClear();
+            printf("\x1b[12;19H%s", countText[stage]);
+            gspWaitForVBlank();
+        }
+    }
+    if (quitRequested) { if (audioOK) ndspExit(); C3D_Fini(); gfxExit(); return 0; }
+    if (launchBoost) { boostFrames = 100; boostSpeed = 1.25f; playSfx(4); }
+    frames = 0;
+    consoleClear();
+    int frontView = 0;
 
     while (aptMainLoop()) {
         hidScanInput();
@@ -368,6 +516,7 @@ restart:
         hidCircleRead(&pad);
         if (down & KEY_START) break;
         if (down & KEY_SELECT) goto restart;
+        if (down & KEY_Y) frontView = !frontView;
 
         float steer = pad.dx / 156.0f;
         if (steer > 1) steer = 1;
@@ -401,8 +550,9 @@ restart:
         }
 
         /* ---- speed ---- */
-        if (held & KEY_A) speed += 0.012f;
-        if (held & KEY_B) speed -= 0.02f;
+        if (!result && (held & KEY_A)) speed += 0.012f;
+        if (!result && (held & KEY_B)) speed -= 0.02f;
+        if (result) speed = 0;
         speed *= 0.985f;
         if (boostFrames > 0) { boostFrames--; speed += (boostSpeed - speed) * 0.3f; }
         if (speed < -0.15f) speed = -0.15f;
@@ -427,35 +577,64 @@ restart:
         z += sinf(vh) * speed;
         spin += speed / 0.3f;
 
-        /* barrier collision: push back inside and bounce */
-        float d = trackDist(x, z);
-        if ((d > 1.22f || d < 0.78f) && d > 0.0001f) {
-            float lim = d > 1.0f ? 1.22f : 0.78f;
-            x *= lim / d;
-            z *= lim / d;
-            float nx = x / (RX * RX), nz = z / (RZ * RZ);
-            float nl = sqrtf(nx * nx + nz * nz);
-            nx /= nl; nz /= nl;
-            if (lim < 1.0f) { nx = -nx; nz = -nz; }
-            if (speed > 0) {
-                float vx = cosf(vh) * speed, vz = sinf(vh) * speed;
-                float into = vx * nx + vz * nz;
-                if (into > 0) {
-                    vx -= 1.5f * into * nx;
-                    vz -= 1.5f * into * nz;
-                    speed = sqrtf(vx * vx + vz * vz) * 0.8f;
-                    vh = atan2f(vz, vx);
-                    if (into > 0.2f) shake = 0.3f;
-                }
-            } else speed *= 0.5f;
+        /* Track-specific road boundaries. Timber Heights uses the spline's local
+           right vector, so the upper and lower passes of the figure-eight stay distinct. */
+        float d = 1.0f;
+        TInfo playerTrackInfo;
+        if (selectedTrack == 0) {
             d = trackDist(x, z);
+            if ((d > 1.22f || d < 0.78f) && d > 0.0001f) {
+                float lim = d > 1.0f ? 1.22f : 0.78f;
+                x *= lim / d;
+                z *= lim / d;
+                float nx = x / (RX * RX), nz = z / (RZ * RZ);
+                float nl = sqrtf(nx * nx + nz * nz);
+                nx /= nl; nz /= nl;
+                if (lim < 1.0f) { nx = -nx; nz = -nz; }
+                if (speed > 0) {
+                    float vx = cosf(vh) * speed, vz = sinf(vh) * speed;
+                    float into = vx * nx + vz * nz;
+                    if (into > 0) {
+                        vx -= 1.5f * into * nx;
+                        vz -= 1.5f * into * nz;
+                        speed = sqrtf(vx * vx + vz * vz) * 0.8f;
+                        vh = atan2f(vz, vx);
+                        if (into > 0.2f) shake = 0.3f;
+                    }
+                } else speed *= 0.5f;
+                d = trackDist(x, z);
+            }
+            if ((d < 0.84f || d > 1.16f) && speed > 0.3f) speed *= 0.95f;
+            roadY = 0;
+        } else {
+            tkLocate(x, roadY + ky, z, tkHint, &playerTrackInfo);
+            tkHint = playerTrackInfo.i;
+            float side = playerTrackInfo.l;
+            if (side > TK_HW + 0.8f || side < -TK_HW - 0.8f) {
+                float edge = side > 0 ? TK_HW + 0.8f : -TK_HW - 0.8f;
+                float push = side - edge;
+                x -= ts[tkHint].rx * push;
+                z -= ts[tkHint].rz * push;
+                if (speed > 0) speed *= 0.72f;
+                if (fabsf(push) > 1.0f) shake = 0.22f;
+                tkLocate(x, roadY + ky, z, tkHint, &playerTrackInfo);
+            }
+            roadY = playerTrackInfo.yr;
+            d = (fabsf(playerTrackInfo.l) <= TK_HW + 0.8f) ? 1.0f : 1.3f;
+            if (fabsf(playerTrackInfo.l) > TK_HW - 0.5f && speed > 0.3f) speed *= 0.985f;
         }
-        if ((d < 0.84f || d > 1.16f) && speed > 0.3f) speed *= 0.95f;
 
         /* rival position (bumping + drawing) */
-        float rx = RX * 1.04f * cosf(rivalA), rz = RZ * 1.04f * sinf(rivalA);
-        float bx = x - rx, bz = z - rz, bd = sqrtf(bx * bx + bz * bz);
-        if (bd < 1.8f && bd > 0.001f) {
+        if (selectedTrack == 0) {
+            rivalX = RX * 1.04f * cosf(rivalA);
+            rivalZ = RZ * 1.04f * sinf(rivalA);
+            rivalY = 0;
+            rivalH = atan2f(RZ * cosf(rivalA), -RX * sinf(rivalA));
+        } else {
+            tkAt(rivalTrackS, 2.4f, &rivalX, &rivalY, &rivalZ, &rivalH);
+        }
+        float bx = x - rivalX, bz = z - rivalZ, bd = sqrtf(bx * bx + bz * bz);
+        if (bd < 1.8f && bd > 0.001f && fabsf((roadY + ky) - rivalY) < 3.0f) {
             x += bx / bd * (1.8f - bd) * 0.6f;
             z += bz / bd * (1.8f - bd) * 0.6f;
             speed *= 0.93f;
@@ -463,30 +642,58 @@ restart:
         }
 
         /* track progress, safe spot, respawn */
-        d = trackDist(x, z);
-        float a = atan2f(z / RZ, x / RX);
-        if (d > 0.88f && d < 1.12f) lastRoadA = a;
-        offFrames = (d < 0.84f || d > 1.16f) ? offFrames + 1 : 0;
-        if ((down & KEY_Y) || offFrames > 300) {
-            x = RX * cosf(lastRoadA);
-            z = RZ * sinf(lastRoadA);
-            h = vh = camH = visYaw = atan2f(RZ * cosf(lastRoadA), -RX * sinf(lastRoadA));
-            speed = 0; boostFrames = driftDir = offFrames = 0; charge = 0; level = newLevel = 0;
-            ky = vy = roll = 0;
-            ax = x; az = z; ay = 0;
-            a = lastA = lastRoadA;
-            d = 1.0f;
+        float a = 0;
+        if (selectedTrack == 0) {
+            d = trackDist(x, z);
+            a = atan2f(z / RZ, x / RX);
+            if (d > 0.88f && d < 1.12f) lastRoadA = a;
+            offFrames = (d < 0.84f || d > 1.16f) ? offFrames + 1 : 0;
+            if (offFrames > 300) {
+                x = RX * cosf(lastRoadA); z = RZ * sinf(lastRoadA);
+                h = vh = camH = visYaw = atan2f(RZ * cosf(lastRoadA), -RX * sinf(lastRoadA));
+                speed = 0; boostFrames = driftDir = offFrames = 0; charge = 0; level = newLevel = 0;
+                ky = vy = roll = 0; roadY = 0;
+                ax = x; az = z; ay = roadY;
+                a = lastA = lastRoadA; d = 1.0f;
+            }
+            float da = adiff(a, lastA);
+            lastA = a;
+            if (d > 0.7f && d < 1.3f) progress += da;
+        } else {
+            tkLocate(x, roadY + ky, z, tkHint, &playerTrackInfo);
+            tkHint = playerTrackInfo.i;
+            float nowS = tkSampleDistance(&playerTrackInfo);
+            float ds = nowS - lastTrackS;
+            if (ds > tkLen * 0.5f) ds -= tkLen;
+            if (ds < -tkLen * 0.5f) ds += tkLen;
+            if (fabsf(playerTrackInfo.l) <= TK_HW + 0.8f) {
+                progress += ds;
+                safeTrackS = nowS;
+                offFrames = 0;
+            } else offFrames++;
+            lastTrackS = nowS;
+            if (offFrames > 180) {
+                tkAt(safeTrackS, 0, &x, &roadY, &z, &h);
+                vh = camH = visYaw = h;
+                tkLocate(x, roadY, z, tkHint, &playerTrackInfo);
+                tkHint = playerTrackInfo.i;
+                lastTrackS = safeTrackS;
+                speed = 0; boostFrames = driftDir = offFrames = 0; charge = 0; level = newLevel = 0;
+                ky = vy = roll = 0; ax = x; az = z; ay = roadY;
+            }
         }
-        float da = adiff(a, lastA);
-        lastA = a;
-        if (d > 0.7f && d < 1.3f) progress += da;
-
         if (!result) {
             frames++;
-            rivalA += 0.0085f;
+            if (selectedTrack == 0) rivalA += 0.0085f;
+            else { rivalTrackS = wrapTrackS(rivalTrackS + 0.65f); rivalProgress += 0.65f; }
             rspin += 0.65f / 0.3f;
-            if (progress >= LAPS * 2 * PI) result = 1;
-            else if (rivalA >= LAPS * 2 * PI) result = 2;
+            if (selectedTrack == 0) {
+                if (progress >= LAPS * 2 * PI) result = 1;
+                else if (rivalA >= LAPS * 2 * PI) result = 2;
+            } else {
+                if (progress >= LAPS * tkLen) result = 1;
+                else if (rivalProgress >= LAPS * tkLen) result = 2;
+            }
         }
 
         /* ---- effects: sparks, smoke, boost flames, sounds ---- */
@@ -496,7 +703,7 @@ restart:
             Col bc = newLevel == 1 ? SPARK_BLUE : newLevel == 2 ? SPARK_ORANGE : SPARK_PINK;
             for (int sd = -1; sd <= 1; sd += 2)
                 for (int k = 0; k < 6; k++)
-                    emit(wheelPos(x, ky + 0.15f, z, visYaw, RW_X, 0, RW_Z * sd),
+                    emit(wheelPos(x, roadY + ky + 0.15f, z, visYaw, RW_X, 0, RW_Z * sd),
                          P(-sy * sd * (0.05f + 0.12f * rnd()) - cy * 0.05f * rnd(), 0.10f + 0.12f * rnd(),
                            cy * sd * (0.05f + 0.12f * rnd()) - sy * 0.05f * rnd()), 22, 0.14f, 0, bc, 0);
         }
@@ -504,7 +711,7 @@ restart:
         if (driftDir && grounded) {
             Col sc = level == 1 ? SPARK_BLUE : level == 2 ? SPARK_ORANGE : SPARK_PINK;
             for (int sd = -1; sd <= 1; sd += 2) {
-                V3 wp = wheelPos(x, 0.12f, z, visYaw, RW_X, 0, RW_Z * sd);
+                V3 wp = wheelPos(x, roadY + 0.12f, z, visYaw, RW_X, 0, RW_Z * sd);
                 if (level > 0)
                     for (int k = 0; k < 2; k++)
                         emit(wp, P(-sy * sd * (0.03f + 0.07f * rnd()) - cy * 0.05f * rnd(), 0.06f + 0.08f * rnd(),
@@ -513,7 +720,7 @@ restart:
             }
         }
         if (boostFrames > 0)
-            emit(wheelPos(x, ky + 0.35f, z, visYaw, KREAR, 0, 0), P(-cy * 0.12f, 0.01f, -sy * 0.12f), 9, 0.17f, 0,
+            emit(wheelPos(x, roadY + ky + 0.35f, z, visYaw, KREAR, 0, 0), P(-cy * 0.12f, 0.01f, -sy * 0.12f), 9, 0.17f, 0,
                  (frames & 1) ? FLAME_Y : SPARK_ORANGE, 0);
         updateParts();
         int driftSnd = driftDir && grounded;
@@ -527,7 +734,7 @@ restart:
         camH += adiff(camTarget, camH) * 0.2f;
         ax += (x - ax) * 0.28f;
         az += (z - az) * 0.28f;
-        ay += (ky * 0.5f - ay) * 0.12f; /* jumps: follow half way, settle smoothly on landing */
+        ay += ((roadY + ky * 0.5f) - ay) * 0.12f; /* follow the track elevation and jumps */
         float pullT = ((held & KEY_A) && speed < 0.7f ? 0.25f : 0.0f) - ((held & KEY_B) && speed > 0.1f ? 0.35f : 0.0f);
         pull += (pullT - pull) * 0.08f;
         boostK += ((boostFrames > 0 ? (boostSpeed - 0.8f) / 0.45f : 0.0f) - boostK) * 0.12f;
@@ -537,13 +744,26 @@ restart:
         V3 A = P(ax, ay, az), F0 = P(cosf(camH), 0, sinf(camH));
         V3 eye = add(sub(A, mul(F0, bdist)), mul(camUp, 2.0f));
         V3 at = add(add(A, mul(F0, 5.0f)), mul(camUp, 0.8f));
-        /* keep the camera out of the barriers, scenery and ground */
-        float de = trackDist(eye.x, eye.z);
-        if (de > 1.2f) { eye.x *= 1.2f / de; eye.z *= 1.2f / de; }
-        else if (de < 0.8f && de > 0.0001f) { eye.x *= 0.8f / de; eye.z *= 0.8f / de; }
+        /* Y toggles a front view of the kart; finish mode becomes a slow track orbit. */
+        if (result) {
+            float finishOrbit = frames * 0.009f;
+            float finishRadius = selectedTrack == 0 ? 18.0f : 15.0f;
+            eye = P(x + cosf(finishOrbit) * finishRadius, roadY + 7.0f + 2.0f * sinf(finishOrbit * 0.5f),
+                    z + sinf(finishOrbit) * finishRadius);
+            at = P(x, roadY + 0.8f, z);
+        } else if (frontView) {
+            eye = add(A, P(cosf(h) * 6.0f, 2.3f, sinf(h) * 6.0f));
+            at = add(A, P(-cosf(h) * 2.0f, 0.7f, -sinf(h) * 2.0f));
+        }
+        /* Keep the oval camera inside its barriers; Timber Heights is open scenery. */
+        if (selectedTrack == 0) {
+            float de = trackDist(eye.x, eye.z);
+            if (de > 1.2f) { eye.x *= 1.2f / de; eye.z *= 1.2f / de; }
+            else if (de < 0.8f && de > 0.0001f) { eye.x *= 0.8f / de; eye.z *= 0.8f / de; }
+        }
         float dk = sqrtf((eye.x - x) * (eye.x - x) + (eye.z - z) * (eye.z - z));
         if (dk < 2.8f) eye.y += (2.8f - dk) * 0.6f;
-        if (eye.y < 0.8f) eye.y = 0.8f;
+        if (eye.y < roadY + 0.8f) eye.y = roadY + 0.8f;
         shake *= 0.85f;
         eye.y += sinf(frames * 3.0f) * shake * 0.4f;
         Mtx_LookAt(&view, FVec3_New(eye.x, eye.y, eye.z), FVec3_New(at.x, at.y, at.z), FVec3_New(camUp.x, camUp.y, camUp.z), false);
@@ -573,26 +793,34 @@ restart:
 
         C3D_Mtx id;
         Mtx_Identity(&id);
-        drawMesh(&world, &id);
-
-        float rh = atan2f(RZ * cosf(rivalA), -RX * sinf(rivalA));
-        drawKart(&kartR, &wheelFL, &wheelRL, rx, 0, rz, rh, 0, 0, rspin);
-        drawKart(&kartP, &wheelF, &wheelR, x, ky, z, visYaw, roll, steer, spin);
+        if (selectedTrack == 0) {
+            drawMesh(&world, &id);
+        } else {
+            drawMesh(&tkScene, &id);
+            for (int c = 0; c < NCH; c++) {
+                float dx = tkCx[c] - x, dz = tkCz[c] - z;
+                if (dx * dx + dz * dz < 300.0f * 300.0f) drawMesh(&tkChunk[c], &id);
+            }
+        }
+        drawKart(&kartR, &wheelFL, &wheelRL, rivalX, rivalY, rivalZ, rivalH, 0, 0, rspin);
+        drawKart(&kartP, &wheelF, &wheelR, x, roadY + ky, z, visYaw, roll, steer, spin);
         if (M->n > 0) drawMesh(M, &id);
         cur ^= 1;
         C3D_FrameEnd(0);
 
-        int lap = (int)(progress / (2 * PI)) + 1;
+        float lapLength = selectedTrack == 0 ? 2 * PI : tkLen;
+        int lap = (int)(progress / lapLength) + 1;
         if (lap < 1) lap = 1;
         if (lap > LAPS) lap = LAPS;
         printf("\x1b[1;2HMOTORVOLT: GEAR SHIFT");
-        printf("\x1b[2;2HLap %d/%d   ", lap, LAPS);
+        printf("\x1b[2;2H%s", selectedTrack == 0 ? "GRAND OVAL" : "TIMBER HEIGHTS");
+        printf("\x1b[3;2HLap %d/%d   ", lap, LAPS);
         printf("\x1b[4;2HTime %.1f s   ", frames / 60.0f);
         printf("\x1b[6;2HSpeed %3d km/h   ", (int)(fabsf(speed) * 216));
         printf("\x1b[8;2H%s", !driftDir ? "                        " : level == 3 ? "DRIFT  PINK  (max)     " : level == 2 ? "DRIFT  ORANGE          " : level == 1 ? "DRIFT  BLUE            " : "DRIFT  charging...     ");
         printf("\x1b[10;2H%s", result == 1 ? "YOU WIN!" : result == 2 ? "YOU LOSE!" : "");
         printf("\x1b[24;2HA gas B brake L hop R drift");
-        printf("\x1b[26;2HY respawn SEL restart START quit");
+        printf("\x1b[26;2HY front view  SEL restart  START quit");
     }
 
     if (audioOK) ndspExit();
