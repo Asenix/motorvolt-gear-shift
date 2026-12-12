@@ -188,38 +188,127 @@ static void tkBuildChunk(int c) {
 static void tkBuildScene(void) {
     M = &tkScene;
     quad(P(-1600, 0, -1600), P(-1600, 0, 1600), P(1600, 0, 1600), P(1600, 0, -1600), GRASS);
-    float px[40], pz[40];
-    int placed = 0;
-    for (int tries = 0; tries < 400 && placed < 24; tries++) {
-        float x = (rnd() * 2 - 1) * 320, z = (rnd() * 2 - 1) * 230;
+
+    /* Distant mountain ring: low-poly silhouettes make the forest feel much larger. */
+    for (int k = 0; k < 11; k++) {
+        float a = 2.0f * PI * k / 11.0f + 0.12f;
+        float r = 285.0f + (k % 3) * 24.0f;
+        float x = cosf(a) * r;
+        float z = sinf(a) * r * 0.78f;
+        float h = 38.0f + (k % 4) * 10.0f;
+        float w = 42.0f + (k % 3) * 9.0f;
+        Col mountain = (k % 2) ? (Col){0.20f, 0.34f, 0.34f} : (Col){0.25f, 0.39f, 0.37f};
+        superEllipsoid(P(x, h * 0.48f, z), w, h, w * 0.72f, 0.82f, 5, 7, mountain);
+        /* A lighter cap gives the distant peaks a layered, storybook look. */
+        superEllipsoid(P(x - 5.0f, h * 0.82f, z - 2.0f), w * 0.42f, h * 0.22f,
+                       w * 0.34f, 0.82f, 5, 6, (Col){0.48f, 0.58f, 0.52f});
+    }
+
+    /* Forest layers. Trees are kept well clear of the road and each other. */
+    float treeX[64], treeZ[64];
+    int trees = 0;
+    for (int tries = 0; tries < 900 && trees < 48; tries++) {
+        float x = (rnd() * 2.0f - 1.0f) * 330.0f;
+        float z = (rnd() * 2.0f - 1.0f) * 245.0f;
         int ok = 1;
         for (int k = 0; k < NT && ok; k++) {
             float dx = ts[k].x - x, dz = ts[k].z - z;
-            if (dx * dx + dz * dz < 26 * 26) ok = 0;
+            if (dx * dx + dz * dz < 31.0f * 31.0f) ok = 0;
         }
-        for (int k = 0; k < placed && ok; k++) {
-            float dx = px[k] - x, dz = pz[k] - z;
-            if (dx * dx + dz * dz < 16 * 16) ok = 0;
+        for (int k = 0; k < trees && ok; k++) {
+            float dx = treeX[k] - x, dz = treeZ[k] - z;
+            if (dx * dx + dz * dz < 13.0f * 13.0f) ok = 0;
         }
         if (!ok) continue;
-        px[placed] = x; pz[placed] = z; placed++;
-        float t = rnd();
-        if (t < 0.65f) { /* big blobby tree */
-            float h = 10 + rnd() * 8, rc = 6 + rnd() * 3;
-            tube2(P(x, 0, z), P(x, h, z), 1.1f, 6, TRUNK);
-            superEllipsoid(P(x, h + rc * 0.5f, z), rc, rc * 1.25f, rc, 0.8f, 6, 9, rnd() < 0.6f ? TK_TEAL : TK_GREEN);
-        } else { /* mushroom */
-            float h = 3 + rnd() * 3;
-            tube2(P(x, 0, z), P(x, h, z), 0.8f, 6, TK_CREAM);
-            superEllipsoid(P(x, h + 0.9f, z), 4.5f, 2.2f, 4.5f, 0.8f, 6, 9, rnd() < 0.5f ? TK_OLIVE : TK_ORANGE);
+        treeX[trees] = x; treeZ[trees] = z; trees++;
+
+        float h = 12.0f + rnd() * 12.0f;
+        float crown = 5.0f + rnd() * 4.0f;
+        Col leaves = (rnd() < 0.5f) ? TK_TEAL : TK_GREEN;
+        tube2(P(x, 0, z), P(x, h, z), 0.75f + rnd() * 0.45f, 5, TRUNK);
+        /* Three overlapping tiers make each evergreen read clearly at a distance. */
+        superEllipsoid(P(x, h * 0.66f, z), crown * 0.72f, h * 0.28f, crown * 0.72f,
+                       0.72f, 5, 7, leaves);
+        superEllipsoid(P(x, h * 0.91f, z), crown, h * 0.27f, crown,
+                       0.72f, 5, 7, leaves);
+        superEllipsoid(P(x, h * 1.14f, z), crown * 0.66f, h * 0.22f, crown * 0.66f,
+                       0.72f, 5, 7, (Col){0.27f, 0.61f, 0.34f});
+    }
+
+    /* Extra giant mushrooms and rocks add recognizable Timber Heights details. */
+    for (int k = 0; k < 13; k++) {
+        float x = (rnd() * 2.0f - 1.0f) * 300.0f;
+        float z = (rnd() * 2.0f - 1.0f) * 220.0f;
+        int clear = 1;
+        for (int j = 0; j < NT && clear; j++) {
+            float dx = ts[j].x - x, dz = ts[j].z - z;
+            if (dx * dx + dz * dz < 35.0f * 35.0f) clear = 0;
+        }
+        if (!clear) continue;
+        if ((k % 3) != 0) {
+            float h = 4.0f + rnd() * 4.0f;
+            float cap = 4.5f + rnd() * 2.5f;
+            tube2(P(x, 0, z), P(x, h, z), 0.85f, 5, TK_CREAM);
+            superEllipsoid(P(x, h + 1.0f, z), cap, 2.2f, cap,
+                           0.78f, 5, 7, (k & 1) ? TK_ORANGE : TK_OLIVE);
+        } else {
+            superEllipsoid(P(x, 1.8f, z), 4.5f, 2.0f, 3.5f,
+                           0.82f, 5, 6, (Col){0.34f, 0.39f, 0.34f});
         }
     }
+
+    /* Low pale mist banks sit between the trees; these are stylized mesh effects. */
+    for (int k = 0; k < 12; k++) {
+        float x = (rnd() * 2.0f - 1.0f) * 275.0f;
+        float z = (rnd() * 2.0f - 1.0f) * 205.0f;
+        int clear = 1;
+        for (int j = 0; j < NT && clear; j++) {
+            float dx = ts[j].x - x, dz = ts[j].z - z;
+            if (dx * dx + dz * dz < 23.0f * 23.0f) clear = 0;
+        }
+        if (clear) {
+            superEllipsoid(P(x, 2.0f + (k % 3) * 0.7f, z),
+                           17.0f + (k % 4) * 3.0f, 2.0f, 7.0f + (k % 3) * 2.0f,
+                           0.72f, 5, 7, (Col){0.60f, 0.70f, 0.67f});
+        }
+    }
+
+    /* Small ranger cabins and lookout huts tucked into the woods. */
+    for (int k = 0; k < 5; k++) {
+        float a = 2.0f * PI * k / 5.0f + 0.4f;
+        float x = cosf(a) * (225.0f + (k % 2) * 25.0f);
+        float z = sinf(a) * (165.0f + (k % 2) * 22.0f);
+        box(x, 3.0f, z, 5.0f, 3.0f, 4.0f, TK_WOOD[k]);
+        box(x, 6.6f, z, 5.8f, 0.7f, 4.8f, TK_SIDE);
+        box(x - 1.8f, 3.0f, z - 4.05f, 0.8f, 1.1f, 0.12f, TK_TEAL);
+        box(x + 1.8f, 3.0f, z - 4.05f, 0.8f, 1.1f, 0.12f, TK_TEAL);
+        box(x, 1.5f, z + 4.12f, 1.0f, 1.5f, 0.16f, TK_WOOD[2]);
+        /* A narrow signpost makes the cabins read as park facilities. */
+        tube2(P(x + 7.0f, 0, z), P(x + 7.0f, 4.0f, z), 0.18f, 4, TRUNK);
+        box(x + 7.0f, 3.3f, z, 2.0f, 0.55f, 0.25f, TK_OLIVE);
+    }
+
+    /* Three distant waterfall ribbons and pools, visible beyond the tree line. */
+    for (int k = 0; k < 3; k++) {
+        float x = -255.0f + k * 245.0f;
+        float z = (k == 1) ? 255.0f : -245.0f;
+        float top = 30.0f + k * 5.0f;
+        Col water = (Col){0.28f, 0.62f, 0.67f};
+        quad(P(x - 5.0f, top, z), P(x + 5.0f, top, z),
+             P(x + 5.0f, 3.0f, z), P(x - 5.0f, 3.0f, z), water);
+        quad(P(x - 2.5f, top - 1.0f, z - 0.3f), P(x + 2.5f, top - 1.0f, z - 0.3f),
+             P(x + 2.5f, 4.0f, z - 0.3f), P(x - 2.5f, 4.0f, z - 0.3f),
+             (Col){0.52f, 0.76f, 0.76f});
+        superEllipsoid(P(x, 1.0f, z + 2.0f), 12.0f, 0.8f, 7.0f,
+                       0.8f, 5, 7, TK_TEAL);
+    }
+
     mesh_done(M);
 }
 
 static void tkInit(void) {
     tkBuildSpline();
     for (int c = 0; c < NCH; c++) { mesh_init(&tkChunk[c], 4500); tkBuildChunk(c); }
-    mesh_init(&tkScene, 14000);
+    mesh_init(&tkScene, 36000);
     tkBuildScene();
 }
