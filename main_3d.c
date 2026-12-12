@@ -95,6 +95,8 @@ static const Col GM = {0.42f, 0.44f, 0.48f}, GM2 = {0.62f, 0.64f, 0.68f}, DK = {
                  LEAF2 = {0.18f, 0.55f, 0.2f}, SHIRT_R = {0.9f, 0.2f, 0.2f}, SHIRT_B = {0.95f, 0.85f, 0.2f},
                  PANTS = {0.15f, 0.2f, 0.45f};
 
+static float rnd(void); /* tracks.h calls this before its definition below */
+
 #include "kartmodel.h"
 #include "tracks.h"
 
