@@ -1,0 +1,339 @@
+/* drain.h - track 3: STORM DRAIN CIRCUIT.
+   The racers are already tiny, so the world is built giant: a concrete storm-drain box on a hilltop,
+   a huge manhole cover, traffic cones as tall as houses, blades of grass like trees.
+   Lap: start in front of the drain gate -> drive into the gate -> drop off the ledge into a long fall
+   down the shaft -> land in the sewer -> serpentine sewer circuit -> corrugated exit pipe ->
+   meadow loop that climbs the hill back to the gate.
+   Built on the same sample system as Timber Heights (see tracks.h); the road is two pieces joined by a
+   vertical gap (F_GAP) where the long fall happens. */
+
+static const Col D_CONC = {0.62f, 0.62f, 0.60f}, D_CONC_D = {0.34f, 0.34f, 0.34f}, D_BRICK = {0.34f, 0.31f, 0.28f},
+                 D_BRICK2 = {0.30f, 0.27f, 0.24f}, D_RIB = {0.20f, 0.18f, 0.17f}, D_FLOOR = {0.30f, 0.30f, 0.32f},
+                 D_WATER = {0.12f, 0.30f, 0.30f}, D_RIPPLE = {0.35f, 0.58f, 0.58f}, D_PIPE_A = {0.50f, 0.52f, 0.54f},
+                 D_PIPE_B = {0.30f, 0.32f, 0.34f}, D_COPPER = {0.62f, 0.36f, 0.20f}, D_ORANGE = {0.95f, 0.45f, 0.08f},
+                 D_RUST = {0.45f, 0.22f, 0.15f}, D_HAZ = {0.95f, 0.78f, 0.12f}, D_GRASS = {0.30f, 0.44f, 0.19f},
+                 D_BLADE = {0.24f, 0.52f, 0.20f};
+static int dN1, dMouth; /* first sample of the sewer piece, sample where the exit pipe ends */
+
+/* open Catmull-Rom through c[0..n-1], resampled every ~d metres (xz arc length); returns the sample count */
+static int dSamplePiece(const V3 *c, int n, float d, TS *out, int maxOut, int dropLast, float *lenOut) {
+    static V3 q[90], fine[90 * 24 + 2];
+    static float cum[90 * 24 + 2];
+    q[0] = c[0];
+    for (int i = 0; i < n; i++) q[i + 1] = c[i];
+    q[n + 1] = c[n - 1];
+    int nf = 0;
+    for (int i = 1; i <= n - 1; i++)
+        for (int j = 0; j < 24; j++) crPoint(q, n + 2, i, (float)j / 24, &fine[nf++]);
+    fine[nf++] = c[n - 1];
+    cum[0] = 0;
+    for (int i = 0; i + 1 < nf; i++) {
+        float dx = fine[i + 1].x - fine[i].x, dz = fine[i + 1].z - fine[i].z;
+        cum[i + 1] = cum[i] + sqrtf(dx * dx + dz * dz);
+    }
+    float L = cum[nf - 1];
+    *lenOut = L;
+    int ns = (int)(L / d) + 1;
+    float dd = L / (ns - 1);
+    int cnt = ns - dropLast, j = 0;
+    if (cnt > maxOut) cnt = maxOut;
+    for (int k = 0; k < cnt; k++) {
+        float s = k * dd;
+        while (j < nf - 2 && cum[j + 1] < s) j++;
+        float f = (s - cum[j]) / (cum[j + 1] - cum[j] + 1e-6f);
+        out[k].x = fine[j].x + (fine[j + 1].x - fine[j].x) * f;
+        out[k].y = fine[j].y + (fine[j + 1].y - fine[j].y) * f;
+        out[k].z = fine[j].z + (fine[j + 1].z - fine[j].z) * f;
+    }
+    return cnt;
+}
+
+static void dBuildSamples(void) {
+    V3 p1[4] = {P(-130, 30, 0), P(-60, 30, 0), P(0, 30, 0), P(28, 30, 0)};
+    V3 p2[60];
+    int n = 0;
+    p2[n++] = P(28, 2, 0); p2[n++] = P(70, 2, 0); p2[n++] = P(120, 2, 0);
+    for (int k = 0; k <= 8; k++) { float t = k * PI / 8; p2[n++] = P(160 + 31 * sinf(t), 2, -31 + 31 * cosf(t)); } /* first U-turn */
+    p2[n++] = P(120, 2, -62); p2[n++] = P(90, 2, -62);
+    for (int k = 0; k <= 8; k++) { float t = k * PI / 8; p2[n++] = P(58 - 32 * sinf(t), 2, -94 + 32 * cosf(t)); } /* second U-turn */
+    static const float tail[][3] = {{98, 2, -126}, {150, 2, -126}, {200, 2.3f, -126}, {240, 3.5f, -122}, {258, 4, -118}, /* exit pipe mouth */
+                                    {296, 4.3f, -120}, {328, 4.8f, -140}, {336, 6.2f, -184}, {302, 9, -234}, {222, 12, -260},
+                                    {112, 16, -254}, {10, 20, -232}, {-80, 23.5f, -196}, {-140, 26.5f, -140}, {-170, 28.2f, -80},
+                                    {-176, 29, -40}, {-168, 29.6f, -12}, {-150, 29.9f, -1}, {-130, 30, 0}};
+    for (unsigned k = 0; k < sizeof(tail) / sizeof(tail[0]); k++) p2[n++] = P(tail[k][0], tail[k][1], tail[k][2]);
+
+    float L1, L2;
+    int n1 = dSamplePiece(p1, 4, 4.4f, ts, 60, 0, &L1);
+    int n2 = dSamplePiece(p2, n, 4.4f, ts + n1, NTMAX - n1, 1, &L2); /* last sample = start of piece 1 */
+    nt = n1 + n2;
+    dN1 = n1;
+    tkSeg = (L1 + L2) / nt;
+    tkLen = tkSeg * nt;
+    for (int k = 0; k < nt; k++) {
+        int nx = (k + 1) % nt, pv = (k + nt - 1) % nt;
+        float tx = ts[nx].x - ts[pv].x, tz = ts[nx].z - ts[pv].z, l = sqrtf(tx * tx + tz * tz);
+        if (l < 0.01f) { tx = 1; tz = 0; l = 1; }
+        ts[k].tx = tx / l; ts[k].tz = tz / l;
+        ts[k].rx = -ts[k].tz; ts[k].rz = ts[k].tx;
+        ts[k].hw = 8; ts[k].flag = F_WALL;
+    }
+    /* piece 1: apron, gate tunnel, platform over the shaft */
+    for (int k = 0; k < n1; k++) {
+        float x = ts[k].x;
+        if (x >= -6 && x < 20) { ts[k].hw = 9; ts[k].flag = F_WALL | F_TUN | F_ARCH; }
+        else if (x >= 20) { ts[k].hw = 9.5f; ts[k].flag = F_WALL | F_TUN; }
+        if (k >= n1 - 3) ts[k].flag |= F_DROP;
+    }
+    ts[n1 - 1].flag |= F_GAP;
+    /* piece 2: shaft floor, sewer, exit pipe, meadow */
+    float bd = 1e9f;
+    dMouth = n1 + 4;
+    for (int k = n1 + 4; k < nt; k++) { float dx = ts[k].x - 258, dz = ts[k].z + 118, d = dx * dx + dz * dz; if (d < bd) { bd = d; dMouth = k; } }
+    for (int k = n1; k < nt; k++) {
+        if (k < n1 + 4) { ts[k].hw = 9.5f; ts[k].flag = F_WALL | F_TUN | F_DROP | F_UNDER; }
+        else if (k <= dMouth - 17) { ts[k].hw = 8; ts[k].flag = F_WALL | F_TUN | F_ARCH | F_UNDER; }
+        else if (k <= dMouth) { ts[k].hw = 5.5f; ts[k].flag = F_WALL | F_TUN | F_ARCH | F_UNDER; }
+    }
+    /* start line on the apron, boost pads: blue chevrons in the sewer, one on the meadow */
+    float bx = 1e9f;
+    tkStart = 14;
+    for (int k = 0; k < n1; k++) { float d = fabsf(ts[k].x + 56); if (d < bx) { bx = d; tkStart = k; } }
+    tkPads[0] = n1 + 34; tkPads[1] = n1 + 80; tkPads[2] = n1 + 124; tkPads[3] = dMouth + 70; tkNPads = 4;
+    tkPadA = (Col){0.15f, 0.65f, 1.0f}; tkPadB = (Col){0.75f, 0.95f, 1.0f};
+}
+
+/* terrain height: embankments under the surface road, earth mounds over the buried sewer */
+static float dTerrain(float x, float z) {
+    float h = 0, roadY = -1e9f, roadD = 1e9f, roadHw = 8;
+    for (int i = 0; i < nt; i++) {
+        float dx = x - ts[i].x, dz = z - ts[i].z, d2 = dx * dx + dz * dz;
+        if (d2 > 70 * 70) continue;
+        float d = sqrtf(d2), top, w, sl;
+        if (ts[i].flag & F_UNDER) { top = ts[i].y + 3 + ts[i].hw + 4; w = ts[i].hw + 9; sl = 0.45f; }
+        else { top = ts[i].y - 0.7f; w = ts[i].hw + 3.5f; sl = 0.5f;
+               if (!(ts[i].flag & F_GAP) && d < roadD) { roadD = d; roadY = ts[i].y - 0.7f; roadHw = ts[i].hw; } }
+        float v = top - sl * fmaxf(0, d - w);
+        if (v > h) h = v;
+    }
+    if (roadD < roadHw + 2.0f && roadY < h) h = roadY; /* trench for the surface road through any mound */
+    return h < 0 ? 0 : h;
+}
+
+static void dArchRing(int i, float hw, float h0, V3 *o) {
+    o[0] = tkE(i, -hw, 0); o[1] = tkE(i, -hw, h0);
+    for (int j = 0; j < 8; j++) { float t = PI - (j + 1) * PI / 9; o[2 + j] = tkE(i, hw * cosf(t), h0 + hw * sinf(t)); }
+    o[10] = tkE(i, hw, h0); o[11] = tkE(i, hw, 0);
+}
+
+static void tkBuildChunkDrain(int c) {
+    const int CH = (nt + NCH - 1) / NCH, i0 = c * CH, i1 = (i0 + CH < nt) ? i0 + CH : nt;
+    M = &tkChunk[c];
+    for (int i = i0; i < i1; i++) {
+        unsigned f = ts[i].flag;
+        float hw = ts[i].hw;
+        if (f & F_GAP) continue; /* no road between here and the landing floor */
+        if (f & F_ARCH) { /* tunnel: floor with a stream, brick arch, ribs, pipes, lamps */
+            quad(tkE(i, -hw + 3.4f, 0), tkE(i, hw, 0), tkE(i + 1, hw, 0), tkE(i + 1, -hw + 3.4f, 0), (i & 1) ? D_FLOOR : (Col){0.33f, 0.33f, 0.35f});
+            quad(tkE(i, -hw, 0.02f), tkE(i, -hw + 3.4f, 0.02f), tkE(i + 1, -hw + 3.4f, 0.02f), tkE(i + 1, -hw, 0.02f), D_WATER);
+            if ((i & 1) == 0) quad(tkE(i, -hw + 1.0f, 0.04f), tkE(i, -hw + 1.8f, 0.04f), tkE(i + 1, -hw + 1.8f, 0.04f), tkE(i + 1, -hw + 1.0f, 0.04f), D_RIPPLE);
+            const float h0 = hw > 6.5f ? 3.0f : 0.8f;
+            V3 r0[12], r1[12];
+            dArchRing(i, hw, h0, r0);
+            dArchRing(i + 1, hw, h0, r1);
+            int pipe = hw < 6.5f;
+            for (int j = 0; j < 11; j++) { /* all eleven wall/arch strips, floor edge to floor edge */
+                if (pipe) { /* corrugated: alternating ring halves */
+                    V3 m0 = mul(add(r0[j], r1[j]), 0.5f), m1 = mul(add(r0[j + 1], r1[j + 1]), 0.5f);
+                    quad(r0[j], r0[j + 1], m1, m0, (i & 1) ? D_PIPE_A : D_PIPE_B);
+                    quad(m0, m1, r1[j + 1], r1[j], (i & 1) ? D_PIPE_B : D_PIPE_A);
+                } else {
+                    Col k = ((i % 4) == 0) ? D_RIB : ((i & 1) ? D_BRICK : D_BRICK2);
+                    quad(r0[j], r0[j + 1], r1[j + 1], r1[j], k);
+                }
+            }
+            if (!pipe) {
+                if ((i % 2) == 0) {
+                    beam(tkE(i, -(hw - 0.5f), 4.0f), tkE(i + 2, -(hw - 0.5f), 4.0f), 0.40f, D_PIPE_A);
+                    beam(tkE(i, hw - 0.5f, 4.6f), tkE(i + 2, hw - 0.5f, 4.6f), 0.28f, D_COPPER);
+                }
+                if ((i % 3) == 0) { V3 p = tkE(i, (i & 1 ? 1 : -1) * (hw - 0.5f), 6.5f); box(p.x, p.y, p.z, 0.22f, 0.3f, 0.22f, TK_LAMP); }
+            }
+        } else if (f & F_TUN) { /* shaft floor / platform */
+            quad(tkE(i, -hw, 0), tkE(i, hw, 0), tkE(i + 1, hw, 0), tkE(i + 1, -hw, 0), D_CONC);
+        } else { /* surface road with orange/white barriers */
+            quad(tkE(i, -hw, 0), tkE(i, hw, 0), tkE(i + 1, hw, 0), tkE(i + 1, -hw, 0), (i & 1) ? TK_ASPH : TK_ASPH2);
+            if ((i & 1) == 0) quad(tkE(i, -0.13f, 0.02f), tkE(i, 0.13f, 0.02f), tkE(i + 1, 0.13f, 0.02f), tkE(i + 1, -0.13f, 0.02f), TK_LINE);
+            for (int sd = -1; sd <= 1; sd += 2) {
+                float a = (hw - 0.55f) * sd, b = (hw - 0.35f) * sd, e = (hw + 0.3f) * sd;
+                quad(tkE(i, a, 0.02f), tkE(i, b, 0.02f), tkE(i + 1, b, 0.02f), tkE(i + 1, a, 0.02f), TK_LINE);
+                quad(tkE(i, e, 0.2f), tkE(i + 1, e, 0.2f), tkE(i + 1, e, 1.3f), tkE(i, e, 1.3f), ((i / 2) & 1) ? D_ORANGE : WHITE);
+                quad(tkE(i, e, 1.3f), tkE(i + 1, e, 1.3f), tkE(i + 1, e + 0.3f * sd, 1.3f), tkE(i, e + 0.3f * sd, 1.3f), DK);
+                if ((i % 4) == 0) { V3 p = tkE(i, e, 0.7f); box(p.x, p.y, p.z, 0.12f, 0.7f, 0.12f, DK); }
+            }
+        }
+        /* boost pads (blue chevrons) */
+        for (int k = 0; k < tkNPads; k++)
+            if (i == tkPads[k]) {
+                quad(tkF(i + 0.15f, -2.9f, 0.012f), tkF(i + 0.15f, 2.9f, 0.012f), tkF(i + 3.1f, 2.9f, 0.012f), tkF(i + 3.1f, -2.9f, 0.012f), (Col){0.06f, 0.10f, 0.16f});
+                for (int q = 0; q < 3; q++) {
+                    float f0 = 0.4f + q * 0.9f;
+                    Col pc = (q & 1) ? tkPadB : tkPadA;
+                    quad(tkF(i + f0, -2.5f, 0.03f), tkF(i + f0 + 0.45f, -2.5f, 0.03f), tkF(i + f0 + 0.95f, 0, 0.03f), tkF(i + f0 + 0.5f, 0, 0.03f), pc);
+                    quad(tkF(i + f0, 2.5f, 0.03f), tkF(i + f0 + 0.45f, 2.5f, 0.03f), tkF(i + f0 + 0.95f, 0, 0.03f), tkF(i + f0 + 0.5f, 0, 0.03f), pc);
+                }
+            }
+    }
+    if (tkStart >= i0 && tkStart < i1) { /* checkered start/finish line and banner gantry */
+        for (int cc = 0; cc < 12; cc++)
+            for (int r = 0; r < 2; r++) {
+                float hw = ts[tkStart].hw, l0 = -hw + cc * (2 * hw / 12), l1 = l0 + 2 * hw / 12, f0 = r * 0.5f, f1 = f0 + 0.5f;
+                V3 a = tkE(tkStart, l0, 0.03f), b = tkE(tkStart, l1, 0.03f), cn = tkE(tkStart + 1, l1, 0.03f), d = tkE(tkStart + 1, l0, 0.03f);
+                V3 a0 = add(a, mul(sub(d, a), f0)), b0 = add(b, mul(sub(cn, b), f0)), a1 = add(a, mul(sub(d, a), f1)), b1 = add(b, mul(sub(cn, b), f1));
+                quad(a0, b0, b1, a1, ((cc + r) & 1) ? BK : WHITE);
+            }
+        float hw = ts[tkStart].hw + 1.0f;
+        V3 p0 = tkE(tkStart, -hw, 0), p1 = tkE(tkStart, hw, 0);
+        box(p0.x, p0.y + 3.5f, p0.z, 0.35f, 3.5f, 0.35f, DK);
+        box(p1.x, p1.y + 3.5f, p1.z, 0.35f, 3.5f, 0.35f, DK);
+        beam(P(p0.x, p0.y + 7.0f, p0.z), P(p1.x, p1.y + 7.0f, p1.z), 0.8f, (Col){0.08f, 0.08f, 0.09f}); /* banner */
+        for (int k = 0; k < 4; k++) { /* checkered ends */
+            float t0 = k * 0.05f, t1 = t0 + 0.05f;
+            V3 a = add(p0, mul(sub(p1, p0), t0)), b = add(p0, mul(sub(p1, p0), t1));
+            V3 a2 = add(p1, mul(sub(p0, p1), t0)), b2 = add(p1, mul(sub(p0, p1), t1));
+            box((a.x + b.x) / 2, p0.y + 7.0f + ((k & 1) ? 0.45f : -0.45f), (a.z + b.z) / 2, 0.45f, 0.4f, 0.45f, (k & 1) ? WHITE : BK);
+            box((a2.x + b2.x) / 2, p1.y + 7.0f + ((k & 1) ? -0.45f : 0.45f), (a2.z + b2.z) / 2, 0.45f, 0.4f, 0.45f, (k & 1) ? BK : WHITE);
+        }
+    }
+    float cx = 0, cz = 0;
+    for (int i = i0; i < i1; i++) { cx += ts[i].x; cz += ts[i].z; }
+    cx /= (i1 - i0); cz /= (i1 - i0);
+    float r = 0;
+    for (int i = i0; i < i1; i++) { float dx = ts[i].x - cx, dz = ts[i].z - cz, d = sqrtf(dx * dx + dz * dz); if (d > r) r = d; }
+    tkCx[c] = cx; tkCz[c] = cz; tkCr[c] = r + 20;
+    mesh_done(M);
+}
+
+static void discY(float cx, float cz, float y, float r0, float r1, int n, Col k) { /* flat ring facing up */
+    for (int i = 0; i < n; i++) {
+        float a0 = 2 * PI * i / n, a1 = 2 * PI * (i + 1) / n;
+        quad(P(cx + r0 * cosf(a0), y, cz + r0 * sinf(a0)), P(cx + r1 * cosf(a0), y, cz + r1 * sinf(a0)),
+             P(cx + r1 * cosf(a1), y, cz + r1 * sinf(a1)), P(cx + r0 * cosf(a1), y, cz + r0 * sinf(a1)), k);
+    }
+}
+
+static void tkBuildSceneDrain(void) {
+    M = &tkScene;
+    for (int gx = 0; gx < 8; gx++)
+        for (int gz = 0; gz < 8; gz++) {
+            float x0 = -1600 + gx * 400, z0 = -1600 + gz * 400;
+            quad(P(x0, -0.3f, z0), P(x0, -0.3f, z0 + 400), P(x0 + 400, -0.3f, z0 + 400), P(x0 + 400, -0.3f, z0), D_GRASS);
+        }
+    /* terrain, with a hole where the shaft is */
+    {
+        const float X0 = -270, Z0 = -300, S = 20;
+        const int NX = 32, NZ = 20;
+        static float hgt[32 * 20];
+        for (int j = 0; j < NZ; j++) for (int i = 0; i < NX; i++) hgt[j * NX + i] = dTerrain(X0 + i * S, Z0 + j * S);
+        for (int j = 0; j < NZ - 1; j++)
+            for (int i = 0; i < NX - 1; i++) {
+                float cx = X0 + (i + 0.5f) * S, cz = Z0 + (j + 0.5f) * S;
+                if (cx > 14 && cx < 50 && cz > -15 && cz < 15) continue; /* the shaft */
+                float h00 = hgt[j * NX + i], h10 = hgt[j * NX + i + 1], h11 = hgt[(j + 1) * NX + i + 1], h01 = hgt[(j + 1) * NX + i];
+                float hm = (h00 + h10 + h11 + h01) * 0.25f, slope = fmaxf(fmaxf(fabsf(h00 - h11), fabsf(h10 - h01)), 0.0f);
+                unsigned hs = (unsigned)(i * 73856093u ^ j * 19349663u); hs ^= hs >> 13;
+                float nv = ((hs & 255) / 255.0f - 0.5f) * 0.07f;
+                Col k = {D_GRASS.r + nv + hm * 0.004f, D_GRASS.g + nv - slope * 0.004f, D_GRASS.b + nv * 0.5f};
+                if (slope > 12) k = (Col){0.36f, 0.32f, 0.26f}; /* steep earth banks */
+                quad(P(X0 + i * S, h00, Z0 + j * S), P(X0 + (i + 1) * S, h10, Z0 + j * S), P(X0 + (i + 1) * S, h11, Z0 + (j + 1) * S), P(X0 + i * S, h01, Z0 + (j + 1) * S), k);
+            }
+    }
+    /* the concrete storm-drain box on the hilltop: front gate, solid sides, roof with a giant manhole cover */
+    {
+        const float bx0 = -6, bx1 = 46, bz = 30, yb = 28, yt = 52;
+        quad(P(bx0, yb, -bz), P(bx0, yb, -9), P(bx0, yt, -9), P(bx0, yt, -bz), D_CONC);            /* front, left of the gate */
+        quad(P(bx0, yb, 9), P(bx0, yb, bz), P(bx0, yt, bz), P(bx0, yt, 9), D_CONC);                 /* front, right of the gate */
+        quad(P(bx0, 43, -9), P(bx0, 43, 9), P(bx0, yt, 9), P(bx0, yt, -9), D_CONC);                 /* above the gate */
+        quad(P(bx0, yb, -9), P(bx0, yb, 9), P(bx0, 30, 9), P(bx0, 30, -9), D_CONC_D);               /* under the road */
+        quad(P(bx1, yb, -bz), P(bx1, yb, bz), P(bx1, yt, bz), P(bx1, yt, -bz), D_CONC);             /* back */
+        quad(P(bx0, yb, -bz), P(bx1, yb, -bz), P(bx1, yt, -bz), P(bx0, yt, -bz), D_CONC);           /* sides */
+        quad(P(bx0, yb, bz), P(bx1, yb, bz), P(bx1, yt, bz), P(bx0, yt, bz), D_CONC);
+        quad(P(bx0, yt, -bz), P(bx1, yt, -bz), P(bx1, yt, bz), P(bx0, yt, bz), D_CONC);             /* roof */
+        for (int k = 0; k < 7; k++) /* weathering streaks under the roof edge */
+            quad(P(bx0 - 0.05f, 40 + (k & 1) * 2, -28 + k * 8.5f), P(bx0 - 0.05f, 40 + (k & 1) * 2, -26.5f + k * 8.5f), P(bx0 - 0.05f, yt, -26.5f + k * 8.5f), P(bx0 - 0.05f, yt, -28 + k * 8.5f), D_CONC_D);
+        for (int k = 0; k < 4; k++) /* rusty rebar across the top of the gate, like the real one */
+            tube2(P(bx0 - 0.3f, 37.5f + k * 1.4f, -9), P(bx0 - 0.3f, 37.5f + k * 1.4f, 9), 0.13f, 5, D_RUST);
+        for (int k = 0; k < 5; k++) tube2(P(bx0 - 0.3f, 37.5f, -7.5f + k * 3.75f), P(bx0 - 0.3f, 41.5f, -7.5f + k * 3.75f), 0.13f, 5, D_RUST);
+        discY(20, 0, yt + 0.05f, 0, 15, 20, (Col){0.42f, 0.22f, 0.16f});           /* manhole: iron frame, grooved cover */
+        discY(20, 0, yt + 0.1f, 0, 12, 20, (Col){0.34f, 0.18f, 0.14f});
+        for (int k = 0; k < 4; k++) discY(20, 0, yt + 0.15f, 2.5f + k * 2.4f, 3.4f + k * 2.4f, 20, (Col){0.26f, 0.14f, 0.11f});
+        /* shaft interior: dark concrete walls from the sewer floor to the roof, with a glow at each level */
+        const float sx0 = 20, sx1 = 44, sz = 9.5f, yf = 2;
+        quad(P(sx0, yf, -sz), P(sx1, yf, -sz), P(sx1, yt - 0.2f, -sz), P(sx0, yt - 0.2f, -sz), D_CONC_D);
+        quad(P(sx0, yf, sz), P(sx1, yf, sz), P(sx1, yt - 0.2f, sz), P(sx0, yt - 0.2f, sz), D_CONC_D);
+        quad(P(sx0, yf, -sz), P(sx0, yf, sz), P(sx0, 30, sz), P(sx0, 30, -sz), D_CONC_D);             /* west wall below the gate tunnel */
+        quad(P(sx0, 42, -sz), P(sx0, 42, sz), P(sx0, yt - 0.2f, sz), P(sx0, yt - 0.2f, -sz), D_CONC_D);
+        quad(P(sx0, 30, -sz), P(sx0, 30, -9), P(sx0, 42, -9), P(sx0, 42, -sz), D_CONC_D);
+        quad(P(sx0, 30, 9), P(sx0, 30, sz), P(sx0, 42, sz), P(sx0, 42, 9), D_CONC_D);
+        quad(P(sx1, 13.5f, -sz), P(sx1, 13.5f, sz), P(sx1, yt - 0.2f, sz), P(sx1, yt - 0.2f, -sz), D_CONC_D); /* east wall above the sewer mouth */
+        quad(P(sx1, yf, -sz), P(sx1, yf, -8), P(sx1, 13.5f, -8), P(sx1, 13.5f, -sz), D_CONC_D);
+        quad(P(sx1, yf, 8), P(sx1, yf, sz), P(sx1, 13.5f, sz), P(sx1, 13.5f, 8), D_CONC_D);
+        quad(P(sx0, yt - 0.25f, -sz), P(sx1, yt - 0.25f, -sz), P(sx1, yt - 0.25f, sz), P(sx0, yt - 0.25f, sz), (Col){0.18f, 0.18f, 0.19f}); /* ceiling */
+        for (int k = 0; k < 6; k++) { /* wall lamps going down the shaft */
+            float y = 8 + k * 7.5f;
+            box(sx0 + 12, y, -sz + 0.25f, 0.5f, 0.35f, 0.25f, TK_LAMP);
+            box(sx0 + 12, y + 3, sz - 0.25f, 0.5f, 0.35f, 0.25f, TK_LAMP);
+        }
+        for (int k = 0; k < 6; k++) /* hazard stripes at the lip of the drop and on the landing floor */
+            quad(P(26.5f + (k & 1) * 0.0f, 30.03f, -9 + k * 3), P(28.4f, 30.03f, -9 + k * 3), P(28.4f, 30.03f, -7.5f + k * 3), P(26.5f, 30.03f, -7.5f + k * 3), (k & 1) ? D_HAZ : BK);
+        for (int k = 0; k < 6; k++)
+            quad(P(30, yf + 0.03f, -9 + k * 3), P(34, yf + 0.03f, -9 + k * 3), P(34, yf + 0.03f, -7.5f + k * 3), P(30, yf + 0.03f, -7.5f + k * 3), (k & 1) ? D_HAZ : BK);
+    }
+    /* giant props: cones as tall as houses, grass blades like trees, boulders */
+    {
+        int placed = 0;
+        for (int i = 0; i < nt && placed < 28; i += 11) {
+            if (ts[i].flag & (F_TUN | F_UNDER)) continue;
+            int sd = (placed & 1) ? 1 : -1;
+            V3 p = tkE(i, sd * (ts[i].hw + 4.0f), 0);
+            float y0 = dTerrain(p.x, p.z);
+            cone(P(p.x, y0, p.z), 2.1f, 6.5f, 8, D_ORANGE);
+            quad(P(p.x - 0.9f, y0 + 3.0f, p.z), P(p.x + 0.9f, y0 + 3.0f, p.z), P(p.x + 0.6f, y0 + 4.1f, p.z), P(p.x - 0.6f, y0 + 4.1f, p.z), WHITE);
+            placed++;
+        }
+        float seed = 7.0f;
+        for (int t = 0; t < 60; t++) {
+            seed = fmodf(seed * 12.9898f + t * 78.233f, 997.0f);
+            int i = (int)(fabsf(seed) * 7.0f) % nt;
+            if (ts[i].flag & (F_TUN | F_UNDER)) continue;
+            float lat = ((t & 1) ? 1 : -1) * (ts[i].hw + 6.0f + fmodf(fabsf(seed) * 3.7f, 22.0f));
+            V3 p = tkE(i, lat, 0);
+            float y0 = dTerrain(p.x, p.z);
+            for (int b = 0; b < 5; b++) {
+                float ox = (b - 2) * 0.9f, oz = ((b * 37) % 5 - 2) * 0.8f, h = 3.5f + ((b * 53 + t * 11) % 40) / 10.0f;
+                cone(P(p.x + ox, y0, p.z + oz), 0.55f, h, 5, (b & 1) ? D_BLADE : D_GRASS);
+            }
+        }
+        for (int k = 0; k < 10; k++) { /* boulders, two guarding the pipe mouth */
+            int i = k < 2 ? dMouth : (dN1 + 60 + k * 24) % nt;
+            if (ts[i].flag & F_TUN && k >= 2) continue;
+            float lat = ((k & 1) ? 1 : -1) * (ts[i].hw + 9.0f + k);
+            V3 p = tkE(i, lat, 0);
+            float y0 = dTerrain(p.x, p.z);
+            superEllipsoid(P(p.x, y0 + 1.5f, p.z), 4.5f + k * 0.4f, 3.0f, 4.0f + k * 0.3f, 0.75f, 5, 8, TK_ROCK);
+        }
+    }
+    mesh_done(M);
+}
+
+static void tkLoadDrain(void) {
+    dBuildSamples();
+    tkReset();
+    for (int c = 0; c < NCH; c++) tkBuildChunkDrain(c);
+    tkBuildSceneDrain();
+    for (int c = 0; c < 12; c++) { M = &tkForest[c]; mesh_done(M); }
+}
+
+static void tkLoad(int id) {
+    if (id == 1) tkLoadTimber();
+    else if (id == 2) tkLoadDrain();
+}
