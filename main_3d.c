@@ -451,7 +451,10 @@ menu:
         grounded = groundY > -1e4f && ky - groundY < 0.02f;
         if (!grounded) fallV = fminf(fallV, vy);
         if (!wasGrounded && grounded) {
-            if (trk && fallV < -0.7f && (ts[ti.i].flag & F_DROP)) { speed = fmaxf(speed, 0.55f); shake = 0.5f; playSfx(4); } /* landing thrust after the long fall */
+            if (trk && fallV < -0.7f && (ts[ti.i].flag & F_DROP)) { /* landing thrust and a big splash after the long fall */
+                speed = fmaxf(speed, 0.55f); shake = 0.5f; playSfx(4);
+                for (int k = 0; k < 24; k++) emit(P(x, ky + 0.3f, z), P((rnd() - 0.5f) * 0.26f, 0.12f + 0.16f * rnd(), (rnd() - 0.5f) * 0.26f), 30, 0.26f, 0, (k & 1) ? D_FOAM : D_SPLASH, 0);
+            }
             fallV = 0;
         }
 
