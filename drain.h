@@ -124,6 +124,22 @@ static void dArchRing(int i, float hw, float h0, V3 *o) {
     o[10] = tkE(i, hw, h0); o[11] = tkE(i, hw, 0);
 }
 
+static void slabBox(float f0, float f1, float l0, float l1, float y0, float y1, Col k) {
+    V3 p[8] = {tkF(f0, l0, y0), tkF(f0, l1, y0), tkF(f1, l1, y0), tkF(f1, l0, y0), tkF(f0, l0, y1), tkF(f0, l1, y1), tkF(f1, l1, y1), tkF(f1, l0, y1)};
+    hex(p, k);
+}
+/* dark round opening in a tunnel wall, with a concrete rim */
+static void wallMouth(int i, float lw, float yc, float r, int sd) {
+    V3 tg = P(ts[i % nt].tx, 0, ts[i % nt].tz), cen = tkE(i, lw, yc), in = P(-ts[i % nt].rx * sd * 0.04f, 0, -ts[i % nt].rz * sd * 0.04f);
+    for (int k = 0; k < 10; k++) {
+        float a0 = 2 * PI * k / 10, a1 = 2 * PI * (k + 1) / 10;
+        V3 o0 = add(mul(tg, r * cosf(a0)), P(0, r * sinf(a0), 0)), o1 = add(mul(tg, r * cosf(a1)), P(0, r * sinf(a1), 0));
+        V3 q0 = add(mul(tg, (r + 0.5f) * cosf(a0)), P(0, (r + 0.5f) * sinf(a0), 0)), q1 = add(mul(tg, (r + 0.5f) * cosf(a1)), P(0, (r + 0.5f) * sinf(a1), 0));
+        tri(add(cen, in), add(add(cen, o0), in), add(add(cen, o1), in), (Col){0.03f, 0.03f, 0.04f});
+        quad(add(add(cen, o0), in), add(add(cen, q0), in), add(add(cen, q1), in), add(add(cen, o1), in), (Col){0.42f, 0.42f, 0.40f});
+    }
+}
+
 static void tkBuildChunkDrain(int c) {
     const int CH = (nt + NCH - 1) / NCH, i0 = c * CH, i1 = (i0 + CH < nt) ? i0 + CH : nt;
     M = &tkChunk[c];
@@ -134,11 +150,11 @@ static void tkBuildChunkDrain(int c) {
         if (f & F_ARCH) { /* tunnel: floor with a stream, brick arch, ribs, pipes, lamps */
             const float wl = hw > 6.5f ? 5.0f : 3.0f; /* width of the stream along the left wall */
             quad(tkE(i, -hw + wl, 0), tkE(i, hw, 0), tkE(i + 1, hw, 0), tkE(i + 1, -hw + wl, 0), (i & 1) ? D_FLOOR : (Col){0.33f, 0.33f, 0.35f});
-            quad(tkE(i, -hw, 0.02f), tkE(i, -hw + wl, 0.02f), tkE(i + 1, -hw + wl, 0.02f), tkE(i + 1, -hw, 0.02f), D_WATER);
-            quad(tkE(i, -hw + wl, 0.03f), tkE(i, -hw + wl + 0.35f, 0.03f), tkE(i + 1, -hw + wl + 0.35f, 0.03f), tkE(i + 1, -hw + wl, 0.03f), D_RIPPLE); /* wet edge */
+            quad(tkE(i, -hw, 0.07f), tkE(i, -hw + wl, 0.07f), tkE(i + 1, -hw + wl, 0.07f), tkE(i + 1, -hw, 0.07f), D_WATER);
+            quad(tkE(i, -hw + wl, 0.10f), tkE(i, -hw + wl + 0.35f, 0.10f), tkE(i + 1, -hw + wl + 0.35f, 0.10f), tkE(i + 1, -hw + wl, 0.10f), D_RIPPLE); /* wet edge */
             for (int rp = 0; rp < 2; rp++) { /* ripples that drift across segments */
                 float lo = -hw + 0.6f + rp * 2.2f + ((i + rp) % 3) * 0.25f;
-                if (((i + rp * 2) & 1) == 0) quad(tkE(i + 0.2f, lo, 0.04f), tkE(i + 0.2f, lo + 0.7f, 0.04f), tkE(i + 0.8f, lo + 0.7f, 0.04f), tkE(i + 0.8f, lo, 0.04f), D_RIPPLE);
+                if (((i + rp * 2) & 1) == 0) quad(tkE(i + 0.2f, lo, 0.13f), tkE(i + 0.2f, lo + 0.7f, 0.13f), tkE(i + 0.8f, lo + 0.7f, 0.13f), tkE(i + 0.8f, lo, 0.13f), D_RIPPLE);
             }
             if (hw > 6.5f && (i % 14) == 5) { /* storm-drain outfall: a round pipe in the wall pouring into the stream */
                 int sd = ((i / 14) & 1) ? 1 : -1;
@@ -164,11 +180,22 @@ static void tkBuildChunkDrain(int c) {
                     quad(r0[j], r0[j + 1], m1, m0, (i & 1) ? D_PIPE_A : D_PIPE_B);
                     quad(m0, m1, r1[j + 1], r1[j], (i & 1) ? D_PIPE_B : D_PIPE_A);
                 } else {
-                    Col k = ((i % 4) == 0) ? D_RIB : ((i & 1) ? D_BRICK : D_BRICK2);
+                    int gate = ts[i].x < 21 && ts[i].y > 20; /* the pipe inside the concrete slab */
+                    Col k = gate ? (((i % 4) == 0) ? (Col){0.38f, 0.38f, 0.37f} : ((i & 1) ? (Col){0.58f, 0.58f, 0.56f} : (Col){0.52f, 0.52f, 0.50f}))
+                                 : (((i % 4) == 0) ? D_RIB : ((i & 1) ? D_BRICK : D_BRICK2));
                     quad(r0[j], r0[j + 1], r1[j + 1], r1[j], k);
                 }
             }
             if (!pipe) {
+                if ((i % 17) == 9) wallMouth(i, ((i / 17) & 1 ? 1 : -1) * (hw - 0.08f), 3.0f, 2.4f, ((i / 17) & 1 ? 1 : -1)); /* side tunnel */
+                if ((i % 9) == 3) { /* floor grate with bars */
+                    quad(tkE(i + 0.2f, 1.0f, 0.10f), tkE(i + 0.2f, 3.6f, 0.10f), tkE(i + 0.8f, 3.6f, 0.10f), tkE(i + 0.8f, 1.0f, 0.10f), (Col){0.04f, 0.04f, 0.05f});
+                    for (int bar = 0; bar < 4; bar++) quad(tkE(i + 0.2f, 1.2f + bar * 0.65f, 0.13f), tkE(i + 0.2f, 1.45f + bar * 0.65f, 0.13f), tkE(i + 0.8f, 1.45f + bar * 0.65f, 0.13f), tkE(i + 0.8f, 1.2f + bar * 0.65f, 0.13f), (Col){0.34f, 0.34f, 0.36f});
+                }
+                if ((i % 11) == 2) { /* a bold paint slash on the right wall */
+                    Col pc = ((i / 11) & 1) ? (Col){0.64f, 0.95f, 0.10f} : D_ORANGE;
+                    quad(tkE(i, hw - 0.05f, 0.5f), tkE(i + 0.5f, hw - 0.05f, 0.5f), tkE(i + 1.0f, hw - 0.05f, 2.7f), tkE(i + 0.5f, hw - 0.05f, 2.7f), pc);
+                }
                 if ((i % 2) == 0) {
                     beam(tkE(i, -(hw - 0.5f), 4.0f), tkE(i + 2, -(hw - 0.5f), 4.0f), 0.40f, D_PIPE_A);
                     beam(tkE(i, hw - 0.5f, 4.6f), tkE(i + 2, hw - 0.5f, 4.6f), 0.28f, D_COPPER);
@@ -179,25 +206,32 @@ static void tkBuildChunkDrain(int c) {
             quad(tkE(i, -hw, 0), tkE(i, hw, 0), tkE(i + 1, hw, 0), tkE(i + 1, -hw, 0), D_CONC);
         } else { /* surface road with orange/white barriers */
             quad(tkE(i, -hw, 0), tkE(i, hw, 0), tkE(i + 1, hw, 0), tkE(i + 1, -hw, 0), (i & 1) ? TK_ASPH : TK_ASPH2);
-            if ((i & 1) == 0) quad(tkE(i, -0.13f, 0.02f), tkE(i, 0.13f, 0.02f), tkE(i + 1, 0.13f, 0.02f), tkE(i + 1, -0.13f, 0.02f), TK_LINE);
-            if (i > dMouth && i <= dMouth + 26) quad(tkE(i, -hw + 0.4f, 0.04f), tkE(i, -hw + 3.4f, 0.04f), tkE(i + 1, -hw + 3.4f, 0.04f), tkE(i + 1, -hw + 0.4f, 0.04f), D_WATER); /* stream runs out of the pipe */
+            if ((i & 1) == 0) quad(tkE(i, -0.13f, 0.07f), tkE(i, 0.13f, 0.07f), tkE(i + 1, 0.13f, 0.07f), tkE(i + 1, -0.13f, 0.07f), TK_LINE);
+            if (i > dMouth && i <= dMouth + 26) quad(tkE(i, -hw + 0.4f, 0.10f), tkE(i, -hw + 3.4f, 0.10f), tkE(i + 1, -hw + 3.4f, 0.10f), tkE(i + 1, -hw + 0.4f, 0.10f), D_WATER); /* stream runs out of the pipe */
             for (int sd = -1; sd <= 1; sd += 2) {
                 float a = (hw - 0.55f) * sd, b = (hw - 0.35f) * sd, e = (hw + 0.3f) * sd;
-                quad(tkE(i, a, 0.02f), tkE(i, b, 0.02f), tkE(i + 1, b, 0.02f), tkE(i + 1, a, 0.02f), TK_LINE);
+                quad(tkE(i, a, 0.07f), tkE(i, b, 0.07f), tkE(i + 1, b, 0.07f), tkE(i + 1, a, 0.07f), TK_LINE);
                 quad(tkE(i, e, 0.2f), tkE(i + 1, e, 0.2f), tkE(i + 1, e, 1.3f), tkE(i, e, 1.3f), ((i / 2) & 1) ? D_ORANGE : WHITE);
                 quad(tkE(i, e, 1.3f), tkE(i + 1, e, 1.3f), tkE(i + 1, e + 0.3f * sd, 1.3f), tkE(i, e + 0.3f * sd, 1.3f), DK);
                 if ((i % 4) == 0) { V3 p = tkE(i, e, 0.7f); box(p.x, p.y, p.z, 0.12f, 0.7f, 0.12f, DK); }
             }
         }
+        if (i == dMouth) { /* concrete headwall frame where the pipe comes out of the hillside */
+            float hwm = ts[i].hw;
+            slabBox(i + 1.0f, i + 2.4f, hwm + 0.4f, hwm + 5.0f, 0, 12, D_CONC);
+            slabBox(i + 1.0f, i + 2.4f, -hwm - 5.0f, -hwm - 0.4f, 0, 12, D_CONC);
+            slabBox(i + 1.0f, i + 2.4f, -hwm - 5.0f, hwm + 5.0f, 7.4f, 12, D_CONC);
+            slabBox(i + 0.9f, i + 1.0f, -hwm - 5.0f, hwm + 5.0f, 11.6f, 12.4f, D_CONC_D); /* weathered cap */
+        }
         /* boost pads (blue chevrons) */
         for (int k = 0; k < tkNPads; k++)
             if (i == tkPads[k]) {
-                quad(tkF(i + 0.15f, -2.9f, 0.012f), tkF(i + 0.15f, 2.9f, 0.012f), tkF(i + 3.1f, 2.9f, 0.012f), tkF(i + 3.1f, -2.9f, 0.012f), (Col){0.06f, 0.10f, 0.16f});
+                quad(tkF(i + 0.15f, -2.9f, 0.07f), tkF(i + 0.15f, 2.9f, 0.07f), tkF(i + 3.1f, 2.9f, 0.07f), tkF(i + 3.1f, -2.9f, 0.07f), (Col){0.06f, 0.10f, 0.16f});
                 for (int q = 0; q < 3; q++) {
                     float f0 = 0.4f + q * 0.9f;
                     Col pc = (q & 1) ? tkPadB : tkPadA;
-                    quad(tkF(i + f0, -2.5f, 0.03f), tkF(i + f0 + 0.45f, -2.5f, 0.03f), tkF(i + f0 + 0.95f, 0, 0.03f), tkF(i + f0 + 0.5f, 0, 0.03f), pc);
-                    quad(tkF(i + f0, 2.5f, 0.03f), tkF(i + f0 + 0.45f, 2.5f, 0.03f), tkF(i + f0 + 0.95f, 0, 0.03f), tkF(i + f0 + 0.5f, 0, 0.03f), pc);
+                    quad(tkF(i + f0, -2.5f, 0.12f), tkF(i + f0 + 0.45f, -2.5f, 0.12f), tkF(i + f0 + 0.95f, 0, 0.12f), tkF(i + f0 + 0.5f, 0, 0.12f), pc);
+                    quad(tkF(i + f0, 2.5f, 0.12f), tkF(i + f0 + 0.45f, 2.5f, 0.12f), tkF(i + f0 + 0.95f, 0, 0.12f), tkF(i + f0 + 0.5f, 0, 0.12f), pc);
                 }
             }
     }
@@ -205,7 +239,7 @@ static void tkBuildChunkDrain(int c) {
         for (int cc = 0; cc < 12; cc++)
             for (int r = 0; r < 2; r++) {
                 float hw = ts[tkStart].hw, l0 = -hw + cc * (2 * hw / 12), l1 = l0 + 2 * hw / 12, f0 = r * 0.5f, f1 = f0 + 0.5f;
-                V3 a = tkE(tkStart, l0, 0.03f), b = tkE(tkStart, l1, 0.03f), cn = tkE(tkStart + 1, l1, 0.03f), d = tkE(tkStart + 1, l0, 0.03f);
+                V3 a = tkE(tkStart, l0, 0.10f), b = tkE(tkStart, l1, 0.10f), cn = tkE(tkStart + 1, l1, 0.10f), d = tkE(tkStart + 1, l0, 0.10f);
                 V3 a0 = add(a, mul(sub(d, a), f0)), b0 = add(b, mul(sub(cn, b), f0)), a1 = add(a, mul(sub(d, a), f1)), b1 = add(b, mul(sub(cn, b), f1));
                 quad(a0, b0, b1, a1, ((cc + r) & 1) ? BK : WHITE);
             }
@@ -248,9 +282,9 @@ static void tkBuildSceneDrain(void) {
         }
     /* terrain, with a hole where the shaft is */
     {
-        const float X0 = -270, Z0 = -300, S = 20;
-        const int NX = 32, NZ = 20;
-        static float hgt[32 * 20];
+        const float X0 = -270, Z0 = -300, S = 15;
+        const int NX = 41, NZ = 25;
+        static float hgt[41 * 25];
         for (int j = 0; j < NZ; j++) for (int i = 0; i < NX; i++) hgt[j * NX + i] = dTerrain(X0 + i * S, Z0 + j * S);
         for (int j = 0; j < NZ - 1; j++)
             for (int i = 0; i < NX - 1; i++) {
@@ -265,56 +299,70 @@ static void tkBuildSceneDrain(void) {
                 quad(P(X0 + i * S, h00, Z0 + j * S), P(X0 + (i + 1) * S, h10, Z0 + j * S), P(X0 + (i + 1) * S, h11, Z0 + (j + 1) * S), P(X0 + i * S, h01, Z0 + (j + 1) * S), k);
             }
     }
-    /* the concrete storm-drain box on the hilltop: front gate, solid sides, roof with a giant manhole cover */
+    /* the concrete storm-drain slab on the hilltop (like the real one): a thick roof slab that overhangs two stubby
+       legs, a wide opening with vertical rebar hanging across it, a round pipe going in, and a rusty manhole cover on top */
     {
-        const float bx0 = -6, bx1 = 46, bz = 30, yb = 28, yt = 52;
-        quad(P(bx0, yb, -bz), P(bx0, yb, -9), P(bx0, yt, -9), P(bx0, yt, -bz), D_CONC);            /* front, left of the gate */
-        quad(P(bx0, yb, 9), P(bx0, yb, bz), P(bx0, yt, bz), P(bx0, yt, 9), D_CONC);                 /* front, right of the gate */
-        quad(P(bx0, 43, -9), P(bx0, 43, 9), P(bx0, yt, 9), P(bx0, yt, -9), D_CONC);                 /* above the gate */
-        quad(P(bx0, yb, -9), P(bx0, yb, 9), P(bx0, 30, 9), P(bx0, 30, -9), D_CONC_D);               /* under the road */
-        quad(P(bx1, yb, -bz), P(bx1, yb, bz), P(bx1, yt, bz), P(bx1, yt, -bz), D_CONC);             /* back */
-        quad(P(bx0, yb, -bz), P(bx1, yb, -bz), P(bx1, yt, -bz), P(bx0, yt, -bz), D_CONC);           /* sides */
-        quad(P(bx0, yb, bz), P(bx1, yb, bz), P(bx1, yt, bz), P(bx0, yt, bz), D_CONC);
-        quad(P(bx0, yt, -bz), P(bx1, yt, -bz), P(bx1, yt, bz), P(bx0, yt, bz), D_CONC);             /* roof */
-        for (int k = 0; k < 7; k++) /* weathering streaks under the roof edge */
-            quad(P(bx0 - 0.05f, 40 + (k & 1) * 2, -28 + k * 8.5f), P(bx0 - 0.05f, 40 + (k & 1) * 2, -26.5f + k * 8.5f), P(bx0 - 0.05f, yt, -26.5f + k * 8.5f), P(bx0 - 0.05f, yt, -28 + k * 8.5f), D_CONC_D);
-        for (int k = 0; k < 4; k++) /* rusty rebar across the top of the gate, like the real one */
-            tube2(P(bx0 - 0.3f, 37.5f + k * 1.4f, -9), P(bx0 - 0.3f, 37.5f + k * 1.4f, 9), 0.13f, 5, D_RUST);
-        for (int k = 0; k < 5; k++) tube2(P(bx0 - 0.3f, 37.5f, -7.5f + k * 3.75f), P(bx0 - 0.3f, 41.5f, -7.5f + k * 3.75f), 0.13f, 5, D_RUST);
-        discY(20, 0, yt + 0.05f, 0, 15, 20, (Col){0.42f, 0.22f, 0.16f});           /* manhole: iron frame, grooved cover */
-        discY(20, 0, yt + 0.1f, 0, 12, 20, (Col){0.34f, 0.18f, 0.14f});
-        for (int k = 0; k < 4; k++) discY(20, 0, yt + 0.15f, 2.5f + k * 2.4f, 3.4f + k * 2.4f, 20, (Col){0.26f, 0.14f, 0.11f});
+        const float bx0 = -6, bx1 = 46, bz = 22, yb = 28, ys = 44, yt = 52, gz = 9.5f;
+        box(20, (ys + yt) / 2, 0, 29, (yt - ys) / 2, 25, D_CONC);                                         /* the overhanging slab */
+        quad(P(bx0, yb, -bz), P(bx0, yb, -gz), P(bx0, ys, -gz), P(bx0, ys, -bz), D_CONC);                 /* front leg, left */
+        quad(P(bx0, yb, gz), P(bx0, yb, bz), P(bx0, ys, bz), P(bx0, ys, gz), D_CONC);                     /* front leg, right */
+        quad(P(bx0, yb, -gz), P(bx0, yb, gz), P(bx0, 30, gz), P(bx0, 30, -gz), D_CONC_D);                 /* under the road */
+        quad(P(bx1, yb, -bz), P(bx1, yb, bz), P(bx1, ys, bz), P(bx1, ys, -bz), D_CONC);                   /* back */
+        quad(P(bx0, yb, -bz), P(bx1, yb, -bz), P(bx1, ys, -bz), P(bx0, ys, -bz), D_CONC);                 /* sides */
+        quad(P(bx0, yb, bz), P(bx1, yb, bz), P(bx1, ys, bz), P(bx0, ys, bz), D_CONC);
+        quad(P(bx0 - 0.1f, ys - 0.05f, -gz), P(bx0 - 0.1f, ys - 0.05f, gz), P(-9.0f, ys - 0.05f, gz), P(-9.0f, ys - 0.05f, -gz), D_CONC_D);
+        for (int k = 0; k < 6; k++) /* weathering streaks down the front of the slab */
+            quad(P(-9.05f, 47.0f + (k & 1) * 1.5f, -19 + k * 7.6f), P(-9.05f, 47.0f + (k & 1) * 1.5f, -18.2f + k * 7.6f), P(-9.05f, yt, -18.2f + k * 7.6f), P(-9.05f, yt, -19 + k * 7.6f), (Col){0.54f, 0.54f, 0.52f});
+        for (int k = 0; k < 5; k++) /* vertical rebar rods hanging from the slab across the opening */
+            tube2(P(bx0 - 0.4f, ys, -8.6f + k * 4.3f), P(bx0 - 0.4f, 37.5f, -8.6f + k * 4.3f), 0.2f, 5, D_RUST);
+        tube2(P(bx0 - 0.4f, ys, 8.3f), P(bx0 - 1.8f, 36.0f, 7.6f), 0.2f, 5, D_RUST); /* one bent rod, like in the photos */
+        for (int k = 0; k < 6; k++) /* dirt scuffed bare in front of the opening */
+            quad(P(-16 - k * 1.5f, 29.55f, -12 + k * 4.0f), P(-8 - k * 0.5f, 29.55f, -12 + k * 4.0f), P(-8 - k * 0.5f, 29.55f, -9 + k * 4.0f), P(-16 - k * 1.5f, 29.55f, -9 + k * 4.0f), (Col){0.42f, 0.31f, 0.20f});
+        discY(26, -4, yt + 0.05f, 0, 13, 24, (Col){0.42f, 0.22f, 0.16f});          /* manhole: iron frame, grooved cover with a plaque band */
+        discY(26, -4, yt + 0.1f, 0, 11, 24, (Col){0.34f, 0.18f, 0.14f});
+        for (int k = 0; k < 4; k++) discY(26, -4, yt + 0.15f, 2.3f + k * 2.2f, 3.1f + k * 2.2f, 24, (Col){0.26f, 0.14f, 0.11f});
+        quad(P(22, yt + 0.2f, -7), P(30, yt + 0.2f, -7), P(30, yt + 0.2f, -1), P(22, yt + 0.2f, -1), (Col){0.22f, 0.12f, 0.10f}); /* raised plaque */
         /* shaft interior: dark concrete walls from the sewer floor to the roof, with a glow at each level */
-        const float sx0 = 20, sx1 = 44, sz = 9.5f, yf = 2;
-        quad(P(sx0, yf, -sz), P(sx1, yf, -sz), P(sx1, yt - 0.2f, -sz), P(sx0, yt - 0.2f, -sz), D_CONC_D);
-        quad(P(sx0, yf, sz), P(sx1, yf, sz), P(sx1, yt - 0.2f, sz), P(sx0, yt - 0.2f, sz), D_CONC_D);
+        const float sx0 = 20, sx1 = 44, sz = 9.5f, yf = 2, yc = 44.2f;
+        quad(P(sx0, yf, -sz), P(sx1, yf, -sz), P(sx1, yc - 0.2f, -sz), P(sx0, yc - 0.2f, -sz), D_CONC_D);
+        quad(P(sx0, yf, sz), P(sx1, yf, sz), P(sx1, yc - 0.2f, sz), P(sx0, yc - 0.2f, sz), D_CONC_D);
         quad(P(sx0, yf, -sz), P(sx0, yf, sz), P(sx0, 30, sz), P(sx0, 30, -sz), D_CONC_D);             /* west wall below the gate tunnel */
-        quad(P(sx0, 42, -sz), P(sx0, 42, sz), P(sx0, yt - 0.2f, sz), P(sx0, yt - 0.2f, -sz), D_CONC_D);
-        quad(P(sx0, 30, -sz), P(sx0, 30, -9), P(sx0, 42, -9), P(sx0, 42, -sz), D_CONC_D);
-        quad(P(sx0, 30, 9), P(sx0, 30, sz), P(sx0, 42, sz), P(sx0, 42, 9), D_CONC_D);
-        quad(P(sx1, 13.5f, -sz), P(sx1, 13.5f, sz), P(sx1, yt - 0.2f, sz), P(sx1, yt - 0.2f, -sz), D_CONC_D); /* east wall above the sewer mouth */
+        quad(P(sx0, 43, -sz), P(sx0, 43, sz), P(sx0, yc - 0.2f, sz), P(sx0, yc - 0.2f, -sz), D_CONC_D);
+        quad(P(sx0, 30, -sz), P(sx0, 30, -9), P(sx0, 43, -9), P(sx0, 43, -sz), D_CONC_D);
+        quad(P(sx0, 30, 9), P(sx0, 30, sz), P(sx0, 43, sz), P(sx0, 43, 9), D_CONC_D);
+        quad(P(sx1, 13.5f, -sz), P(sx1, 13.5f, sz), P(sx1, yc - 0.2f, sz), P(sx1, yc - 0.2f, -sz), D_CONC_D); /* east wall above the sewer mouth */
         quad(P(sx1, yf, -sz), P(sx1, yf, -8), P(sx1, 13.5f, -8), P(sx1, 13.5f, -sz), D_CONC_D);
         quad(P(sx1, yf, 8), P(sx1, yf, sz), P(sx1, 13.5f, sz), P(sx1, 13.5f, 8), D_CONC_D);
-        quad(P(sx0, yt - 0.25f, -sz), P(sx1, yt - 0.25f, -sz), P(sx1, yt - 0.25f, sz), P(sx0, yt - 0.25f, sz), (Col){0.18f, 0.18f, 0.19f}); /* ceiling */
-        quad(P(24, yf + 0.06f, -9.4f), P(44, yf + 0.06f, -9.4f), P(44, yf + 0.06f, 9.4f), P(24, yf + 0.06f, 9.4f), D_POOL); /* pool on the shaft floor */
+        quad(P(sx0, yc - 0.25f, -sz), P(sx1, yc - 0.25f, -sz), P(sx1, yc - 0.25f, sz), P(sx0, yc - 0.25f, sz), (Col){0.18f, 0.18f, 0.19f}); /* ceiling */
+        quad(P(24, yf + 0.12f, -9.4f), P(44, yf + 0.12f, -9.4f), P(44, yf + 0.12f, 9.4f), P(24, yf + 0.12f, 9.4f), D_POOL); /* pool on the shaft floor */
         for (int w = 0; w < 3; w++) { /* three waterfalls from drain pipes high in the north and south walls */
             float wx = 26 + w * 7.0f, wz = (w & 1) ? 9.42f : -9.42f, sg = (w & 1) ? -1.0f : 1.0f;
             for (int k = 0; k < 8; k++) { /* dark pipe mouth at the top */
                 float a0 = 2 * PI * k / 8, a1 = 2 * PI * (k + 1) / 8;
-                tri(P(wx, 46, wz), P(wx + 1.4f * cosf(a0), 46 + 1.4f * sinf(a0), wz), P(wx + 1.4f * cosf(a1), 46 + 1.4f * sinf(a1), wz), (Col){0.04f, 0.04f, 0.05f});
+                tri(P(wx, 39, wz), P(wx + 1.4f * cosf(a0), 39 + 1.4f * sinf(a0), wz), P(wx + 1.4f * cosf(a1), 39 + 1.4f * sinf(a1), wz), (Col){0.04f, 0.04f, 0.05f});
             }
-            quad(P(wx - 1.3f, 45, wz - sg * 0.02f), P(wx + 1.3f, 45, wz - sg * 0.02f), P(wx + 1.9f, yf + 0.1f, wz - sg * 0.02f), P(wx - 1.9f, yf + 0.1f, wz - sg * 0.02f), D_FOAM);
+            quad(P(wx - 1.3f, 38, wz - sg * 0.02f), P(wx + 1.3f, 38, wz - sg * 0.02f), P(wx + 1.9f, yf + 0.1f, wz - sg * 0.02f), P(wx - 1.9f, yf + 0.1f, wz - sg * 0.02f), D_FOAM);
             quad(P(wx - 3.2f, yf + 0.08f, wz - sg * 0.1f), P(wx + 3.2f, yf + 0.08f, wz - sg * 0.1f), P(wx + 3.2f, yf + 0.08f, wz - sg * 3.0f), P(wx - 3.2f, yf + 0.08f, wz - sg * 3.0f), D_FOAM);
         }
+        for (int sdw = -1; sdw <= 1; sdw += 2) { /* yellow warning boards with black chevrons on the platform walls */
+            float zw = sdw * 9.42f;
+            quad(P(21.5f, 31.0f, zw), P(26.5f, 31.0f, zw), P(26.5f, 34.5f, zw), P(21.5f, 34.5f, zw), D_HAZ);
+            for (int k = 0; k < 3; k++) quad(P(22.0f + k * 1.4f, 31.3f, zw - sdw * 0.03f), P(22.7f + k * 1.4f, 31.3f, zw - sdw * 0.03f), P(23.2f + k * 1.4f, 34.2f, zw - sdw * 0.03f), P(22.5f + k * 1.4f, 34.2f, zw - sdw * 0.03f), BK);
+        }
+        beam(P(21.6f, 3.0f, 9.3f), P(21.6f, 43.0f, 9.3f), 0.12f, D_PIPE_B); /* maintenance ladder */
+        beam(P(23.6f, 3.0f, 9.3f), P(23.6f, 43.0f, 9.3f), 0.12f, D_PIPE_B);
+        for (int k = 0; k < 25; k++) box(22.6f, 3.5f + k * 1.6f, 9.3f, 1.0f, 0.07f, 0.07f, D_PIPE_A);
+        discY(26, -4, 43.9f, 0, 3.4f, 14, (Col){1.0f, 0.95f, 0.65f});       /* light leaking through the manhole */
+        discY(26, -4, 2.17f, 0, 4.2f, 14, (Col){0.62f, 0.80f, 0.88f});      /* its glow on the pool */
         for (int k = 0; k < 6; k++) { /* wall lamps going down the shaft */
-            float y = 8 + k * 7.5f;
+            float y = 6 + k * 6.5f;
             box(sx0 + 12, y, -sz + 0.25f, 0.5f, 0.35f, 0.25f, TK_LAMP);
             box(sx0 + 12, y + 3, sz - 0.25f, 0.5f, 0.35f, 0.25f, TK_LAMP);
         }
         for (int k = 0; k < 6; k++) /* hazard stripes at the lip of the drop and on the landing floor */
-            quad(P(26.5f + (k & 1) * 0.0f, 30.03f, -9 + k * 3), P(28.4f, 30.03f, -9 + k * 3), P(28.4f, 30.03f, -7.5f + k * 3), P(26.5f, 30.03f, -7.5f + k * 3), (k & 1) ? D_HAZ : BK);
+            quad(P(26.5f + (k & 1) * 0.0f, 30.10f, -9 + k * 3), P(28.4f, 30.10f, -9 + k * 3), P(28.4f, 30.10f, -7.5f + k * 3), P(26.5f, 30.10f, -7.5f + k * 3), (k & 1) ? D_HAZ : BK);
         for (int k = 0; k < 6; k++)
-            quad(P(30, yf + 0.03f, -9 + k * 3), P(34, yf + 0.03f, -9 + k * 3), P(34, yf + 0.03f, -7.5f + k * 3), P(30, yf + 0.03f, -7.5f + k * 3), (k & 1) ? D_HAZ : BK);
+            quad(P(30, yf + 0.10f, -9 + k * 3), P(34, yf + 0.10f, -9 + k * 3), P(34, yf + 0.10f, -7.5f + k * 3), P(30, yf + 0.10f, -7.5f + k * 3), (k & 1) ? D_HAZ : BK);
     }
     /* giant props: cones as tall as houses, grass blades like trees, boulders */
     {

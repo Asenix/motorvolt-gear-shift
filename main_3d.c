@@ -358,7 +358,7 @@ int main(void) {
     buildWheel(&wheelFL, FW_R, FW_HW, 0);
     buildWheel(&wheelRL, RW_R, RW_HW, 1);
 
-    Mtx_PerspTilt(&proj, C3D_AngleFromDegrees(60.0f), C3D_AspectRatioTop, 0.3f, 1600.0f, false);
+    Mtx_PerspTilt(&proj, C3D_AngleFromDegrees(60.0f), C3D_AspectRatioTop, 0.8f, 1600.0f, false);
 
     static const char *TRK_NAME[3] = {"Oval Speedway", "Timber Heights", "Storm Drain Circuit"};
     float x, z, h, vh, camH, visYaw, roll, speed, progress, lastA, rivalA, spin, rspin;
@@ -663,6 +663,14 @@ menu:
         if (boostFrames > 0)
             emit(wheelPos(x, ky + 0.35f, z, visYaw, KREAR, 0, 0), P(-cy * 0.12f, 0.01f, -sy * 0.12f), 9, 0.17f, 0,
                  (frames & 1) ? FLAME_Y : SPARK_ORANGE, 0);
+        if (trk == 2 && grounded && speed > 0.25f && (frames & 1) == 0) { /* tyre spray in the sewer stream and the runoff beyond the pipe */
+            TS *ks = &ts[ti.i];
+            float wl = ks->hw > 6.5f ? 5.0f : 3.0f;
+            int inStream = ((ks->flag & F_ARCH) && ti.l < -ks->hw + wl) || (!(ks->flag & F_TUN) && ti.i > dMouth && ti.i <= dMouth + 26 && ti.l < -ks->hw + 3.4f && ti.l > -ks->hw + 0.4f);
+            if (inStream)
+                for (int sd = -1; sd <= 1; sd += 2)
+                    emit(wheelPos(x, ky + 0.15f, z, visYaw, RW_X, 0, RW_Z * sd), P((rnd() - 0.5f) * 0.05f, 0.07f + 0.05f * rnd(), (rnd() - 0.5f) * 0.05f), 16, 0.15f, 0, (frames & 2) ? D_FOAM : D_SPLASH, 0);
+        }
         updateParts();
         int driftSnd = driftDir && grounded;
         if (audioOK && driftSnd != prevDrift) ndspChnSetPaused(0, !driftSnd);
@@ -718,7 +726,7 @@ menu:
         eye.y += sinf(frames * 3.0f) * shake * 0.4f;
         Mtx_LookAt(&view, FVec3_New(eye.x, eye.y, eye.z), FVec3_New(at.x, at.y, at.z), FVec3_New(camUp.x, camUp.y, camUp.z), false);
         fov += ((58.0f + 7.0f * boostK + (driftDir ? 2.0f : 0.0f)) - fov) * 0.1f;
-        Mtx_PerspTilt(&proj, C3D_AngleFromDegrees(fov), C3D_AspectRatioTop, 0.3f, 1600.0f, false);
+        Mtx_PerspTilt(&proj, C3D_AngleFromDegrees(fov), C3D_AspectRatioTop, 0.8f, 1600.0f, false);
 
         /* billboard basis for particles */
         V3 Fc = norm(sub(at, eye)), Rc = norm(cross(Fc, camUp)), Uc = cross(Rc, Fc);
